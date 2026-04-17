@@ -1,8 +1,9 @@
 # Yoitsu v2 系统设计
 
-**状态**: Draft  
+**状态**: Draft (rev 2)  
 **日期**: 2026-04-16  
-**前置讨论**: 基于 v1 三次实验与重构的经验总结
+**前置讨论**: 基于 v1 三次实验与重构的经验总结  
+**rev 2 变更**: 删除 Trace 独立概念（沿用 v1 领域表模型）；Phase 0 直接从 Podman 起步；Bundle 必须远程 git repo 通过 clone 获取；Job wall-clock 超时（放宽至 8h）；清理 §2/§7 事件命名一致性；analyzer 幂等键简化
 
 ---
 
@@ -26,7 +27,7 @@ Runtime 自身不应试图自我演化。演化的触发、决策和执行由外
 
 没有观察就没有演化。系统必须事无巨细地记录执行过程——包括 LLM 的每次调用、每次工具执行、每次决策。这些记录是后续 observation 分析和演化决策的输入。
 
-**推论**：所有 LLM 交互和工具调用都记录为 Trace。
+**推论**：所有 LLM 交互和工具调用都作为 Event 入库（按 domain 分 detail 表，详见 §3.1），不另设 Trace 概念。
 
 ### P4. 演化的结果需要沉淀到代码
 
@@ -44,42 +45,26 @@ Observation 和改进不能只是事件流中的标注——它们必须体现�
 
 ## 2. 核心概念
 
-系统由 7 个核心概念构成。这 7 个概念是架构讨论的词汇表；其他任何术语都是实现细节，不应出现在架构层面的讨论中。
+系统由 6 个核心概念构成。这 6 个概念是架构讨论的词汇表；其他任何术语都是实现细节，不应出现在架构层面的讨论中。
 
 ### 2.1 Event
 
-带时间戳的不可变记录。系统的唯一因果权威。
+带时间戳的不可变记录。系统的唯一因果权威。所有状态变更——从 Trigger、Job 生命周期到 LLM/Tool 交互、领域事件——都表达为 Event。
 
 ```
-{id, type, timestamp, source_id, data, job_id?, task_id?}
+{id, source_id, type, ts, data}
 ```
 
 **属性**：
 - Append-only，不可修改、不可删除
-- 全局有序（由 Event Store 保证）
+- 按 `ts` + `id`(UUID7) 单调有序
 - 每个 Event 归属一个 source（产出它的组件）
+- `type` 命名约定：`<layer>.<domain>.<state>`（如 `agent.llm.request`、`supervisor.job.launched`、`factorio.rcon.sent`）
+- 按 `type` 的第二段（domain）映射到领域 detail 表（§3.1），提供领域级索引与统计；`data` 保留完整 JSON 作为唯一真相
 
-### 2.2 Trace
+> **No separate Trace table.** 系统只有一类记录——Event。v1 中 "Trace" 的详细数据由 detail 表（如 `detail_llm`、`detail_tools`）承载，不再作为独立概念出现在架构词汇表中。
 
-LLM 调用、工具执行以及领域交互的详细记录。逻辑上是 Event 的子类型，物理上独立存储。提供按领域的索引和统计查询能力。
-
-```
-{id, type, timestamp, job_id, data}
-```
-
-**与 Event 的区别**：
-
-| | Event | Trace |
-|---|---|---|
-| 频率 | 每个 Job 几个 | 每个 Job 几十到几百个 |
-| 消费者 | Scheduler、Dashboard | Observation 分析、调试、领域统计 |
-| 保留策略 | 永久 | 可按 TTL 过期 |
-| 索引需求 | 按 type + task_id + job_id | 按 type 前缀 + job_id + bundle + 领域字段 |
-| 典型类型 | `job.completed`, `task.created` | `llm.request`, `tool.called`, `factorio.rcon.sent` |
-
-Trace 的 type 按前缀分域（`llm.*`、`tool.*`、`factorio.*`），配合索引实现领域级别的过滤和统计。
-
-### 2.3 Task
+### 2.2 Task
 
 实现某个目标的语义单元。一个 Task 包含 1 或多个 Job。
 
@@ -103,7 +88,7 @@ pending → active → completed
 - 多 Job Task：worker → eval → (可能) retry/optimizer/implementer
 - Planner Task：planner Job spawn 多个子 Task
 
-### 2.4 Job
+### 2.3 Job
 
 一次性执行单元。有明确的开始和结束，运行在独立的 Pod 中，产出 Event 序列。
 
@@ -125,7 +110,7 @@ pending → active → completed
 | Agent | LLM + 工具，执行任务核心逻辑 |
 | Sidecar (动态) | 领域服务（如 Factorio server），由 capability setup 阶段通过 Trenni 容器原语 API 动态创建 |
 
-### 2.5 Bundle
+### 2.4 Bundle
 
 一个独立的 git 仓库，包含一组为某类任务服务的可演化代码。Bundle 是配置、调度、观测的基本单位。
 
@@ -146,24 +131,30 @@ bundle-repo/
 
 **详见 §5。**
 
-### 2.6 Role
+### 2.5 Role
 
-Bundle 中的一个角色定义，决定一个 Job 的完整行为：使用什么 prompt、提供什么工具、如何组装上下文、需要什么环境能力。
+Bundle 中的一个角色定义，决定一个 Job 的完整行为：使用什么 system prompt、提供什么工具、如何组装上下文片段，以及可选的 preparation/finalization 钩子。
 
 ```python
-@role(name="worker", needs=["rcon_bridge", "git_workspace"])
-def worker(**params) -> JobSpec:
+from yoitsu_contracts.bundle import JobSpec, role
+
+@role(name="worker", description="Main task worker")
+def worker() -> JobSpec:
     return JobSpec(
-        context_fn=...,
-        tools=["bash", "call_script", "spawn"],
-        preparation_fn=...,
-        finalization_fn=...,
+        system_prompt="prompts/worker.md",           # 路径或字面量
+        tools=["bash", "call_script", "spawn"],      # 内置 + bundle 工具
+        context_sections=["task_history",            # bundle contexts/ 中的 provider
+                          "script_catalog"],
+        preparation_fn=None,                         # 可选
+        finalization_fn=None,                        # 可选
     )
 ```
 
 **Role 是 Job 行为的唯一配置来源。** Scheduler 不决定 Job 用什么 prompt 或什么工具——这些都由 Bundle 中的 Role 定义。
 
-### 2.7 Scheduler
+> Phase 1 起 Role 可能扩展 `capabilities=[...]`（或沿用 bundle.yaml 里的 bundle 级 capabilities 声明）来触发 Coordinator 的 sidecar 拉起；Phase 0 的 Role 不含此字段。
+
+### 2.6 Scheduler
 
 事件消费者 + 调度决策者 + 容器原语提供者。消费 Event Store 的事件流，做出调度决策（启动 Job、终结 Task），管理 Pod 生命周期，并暴露容器原语 API 供 Pod 内的 Coordinator 调用。
 
@@ -185,29 +176,59 @@ def worker(**params) -> JobSpec:
 
 ### 3.1 Pasloe (Event Store)
 
-系统的因果权威。持久化 Event 和 Trace 的独立服务。
+系统的因果权威。持久化所有 Event 的独立服务。沿用 v1 的**领域表模型**：单一 append-only 主表 + 按领域派生的 detail 表。
 
 **核心接口**：
 
 ```
-append(event) → event_id
-poll(after_cursor, limit, filters?) → [events], new_cursor
-query(filters) → [events]
+append(event) → event_id            # 主表插入 + 同事务写 detail
+query(filters) → [events]           # 按时间/类型/source 查主表
+query_domain(domain, filters)       # 按领域 detail 查询（含领域专属过滤+统计）
 ```
 
-**实现要求**：
-- 后端：PostgreSQL
-- 服务形态：独立服务进程，HTTP API
-- 物理上分两个存储域：
-  - `events` 表：lifecycle events，永久保留
-  - `traces` 表：LLM/tool/领域交互，提供按 type 前缀、job_id、bundle 的索引，可设置 TTL
-- 两个存储域共享相同的查询接口
+**物理表**：
 
-**不含**（与 v1 的区别）：
-- 不含 Webhook 推送——消费者自行 polling
-- 不含 cursor 持久化——cursor 是消费者侧的状态
+| 表 | 内容 |
+|---|---|
+| `sources` | source 注册：每个产出 event 的组件（runner、coordinator、trenni、ingress-adapter）注册 id + metadata |
+| `events` | 主表，append-only。字段 `{id(UUID7), source_id FK, type, ts, data JSONB}`，索引 `(ts)`、`(source_id)`、`(type)` |
+| `detail_jobs` | `*.job.*` 的领域扩展列（layer, state, task_id, job_id, role, …）|
+| `detail_tasks` | `*.task.*` 的扩展列 |
+| `detail_llm` | `agent.llm.*` 的扩展列（model, state, iteration, input/output_tokens, duration_ms, cost_estimate…）|
+| `detail_tools` | `agent.tool.*` 的扩展列（tool_name, tool_call_id, state, success, duration_ms…）|
+| `detail_<bundle>` | bundle 定义的领域 detail 表（如 `detail_factorio_rcon`），由 bundle 注册 ingestor |
+| `ingress_events` | 外部事件入站 outbox（幂等 + retry + lease），与 v1 一致 |
+| `outbox_events` | 投射/webhook 投递 outbox（pipeline + lease + retry），与 v1 一致 |
 
-**外部事件接入**（如 GitHub webhook）：作为独立的 **Ingress Adapter** 服务实现，将外部事件转换为标准 Event 写入 Pasloe。每个外部来源一个 Adapter。Pasloe 不关心事件来源。
+**领域 detail 表的约定**：
+- `event_id` = `events.id` 的外键主键（每个 event 至多一条 detail 行）
+- 按 `event.type` 的第二段（domain）路由到对应 detail 表
+- `state` 字段 = `event.type` 的最后一段（如 `agent.llm.request` → state=`request`；`supervisor.job.launched` → state=`launched`）
+- 派生/聚合列（如 LLM 的 `cost_estimate`）在入库时计算，query 时直接读
+- `data` 字段仍是唯一真相；detail 表只是加速索引和统计
+
+**服务形态**：
+- 后端：PostgreSQL（dev/test 也支持 SQLite）
+- 独立服务进程，HTTP API（FastAPI）
+- 沿用 v1 的 Ingress + Outbox 两段式入站/出站，保证幂等 + 可重试
+
+**HTTP 映射**：
+
+```
+POST /events                        # append；带 idempotency_key 支持入站去重
+GET  /events?since=&type=&source=&cursor=&limit=
+GET  /<domain>?job_id=&state=&...   # 领域过滤（detail 表 + events join）
+GET  /<domain>/stats?...            # 领域聚合
+POST /sources                       # 注册 source
+```
+
+`GET /events` 的 cursor + `since` 对应 §3.4 Scheduler 的 poll 语义；cursor 是消费者侧状态，Pasloe 不持久化。
+
+**不含**（与 v1 相比略作精简）：
+- 不强制订阅/webhook 推送——Trenni 主动 poll（v1 的 Outbox/Webhook 表保留，作为可选投递通道，非 Scheduler 主路径）
+- 不再有"Trace 表"——领域详情用 detail 表表达
+
+**外部事件接入**（如 GitHub webhook）：作为独立的 **Ingress Adapter** 服务实现，POST 到 `/ingress` 写入 `ingress_events`，Pasloe 的入站 worker 负责 promote 到 `events` + detail。每个外部来源一个 Adapter。
 
 ### 3.2 Coordinator (Pod 内编排器)
 
@@ -228,8 +249,8 @@ query(filters) → [events]
 | | 读取 Agent 的 git commit，检测 artifacts.yaml 变更 |
 | | 新增/变更的大文件 → hash 校验 → 上传 S3 |
 | | git push (bundle repo + target repo) |
-| | Emit job.completed / job.failed 到 Pasloe（Job 终态在此固化） |
-| **Finalize (post-success 软阶段)** | 仅在 emit job.completed 后执行 |
+| | Emit runtime.job.completed / runtime.job.failed 到 Pasloe（Job 终态在此固化） |
+| **Finalize (post-success 软阶段)** | 仅在 emit runtime.job.completed 后执行 |
 | | 加载 observations/ 中的 analyzer，逐个跑 → emit observation.* |
 | | analyzer 失败仅记 observation.analyzer_failed，不影响 Job 终态 |
 | | 整体超时（默认 30s）→ emit observation.stage_timeout |
@@ -241,18 +262,19 @@ query(filters) → [events]
 
 运行在 Pod 内的任务执行容器。由 Coordinator 通过 Trenni API 启动。专注于 LLM 调用和工具分派。
 
-**输入**（来自共享 volume 和环境变量）：
-- Bundle 代码（`/volumes/bundle`，只读）
-- Target 仓库（`/volumes/target`，读写，可选）
-- 大文件 artifact（`/volumes/artifacts`，读写——读取 Coordinator setup 阶段下载的现有 artifact，写入新产出的 artifact 文件供 Coordinator finalize 上传）
-- Goal 文字描述（环境变量）
-- Pasloe URL + LLM API key（环境变量）
+**输入**：
+
+| Phase | Bundle 代码 | Target 仓库 | Artifact 大文件 | Goal / 配置 |
+|-------|------------|------------|----------------|-------------|
+| Phase 0 (Runner 容器) | `/workspace/bundle`（Runner 自行 `git clone <BUNDLE_URL>` 写入，只读） | `/workspace/target`（Runner `git clone` 写入） | 无 | 环境变量：`BUNDLE_URL`、`TARGET_URL`、`ROLE`、`GOAL`、`PASLOE_URL`、`OPENAI_API_KEY` |
+| Phase 1+ (Pod) | `/volumes/bundle`（只读，Coordinator clone） | `/volumes/target`（Coordinator clone，Agent 读写） | `/volumes/artifacts`（Coordinator S3 下载） | 同上 + `S3_ENDPOINT`、`TRENNI_API_URL` |
+
+无论 Phase，**bundle 始终通过 `git clone <远程 URL>` 获取**（详见 §5），不接受宿主挂载或本地路径直接挂入容器。
 
 **输出**：
-- Event 序列（写入 Pasloe events）
-- Trace 序列（写入 Pasloe traces）
-- Git commits（在 /volumes/target 中 commit，不 push——由 Coordinator 负责 push）
-- artifacts.yaml 更新 + 新文件放入 /volumes/artifacts（由 Coordinator 上传 S3）
+- Event 序列（写入 Pasloe `events` + 对应 `detail_*` 表）
+- Git commits（在 target workspace 中 commit；Phase 0 由 Runner 直接 push，Phase 1+ 由 Coordinator 负责 push）
+- artifacts.yaml 更新 + 新文件放入 artifacts 目录（Phase 1+ 由 Coordinator 上传 S3）
 
 **Agent 的 4 阶段流水线**详见 §4。
 
@@ -268,18 +290,20 @@ query(filters) → [events]
 
 ```
 while running:
-    events = pasloe.poll(cursor)
+    events = pasloe.GET("/events", since=cursor)
     for event in events:
         match event.type:
-            trigger.*                  → create Task + create root Job
-            job.spawn_request          → create child Job(s) under same/new Task
-            job.completed | job.failed → 三层证据合成 Task 状态 (§7.3)
-            agent.job.failed           → 同上 (Agent 层失败信号)
-            supervisor.job.*           → 维护 Pod 生命周期视图
-            observation.*              → 累积计数；达阈值则 spawn Review Task (§8.2)
+            trigger.*                        → create Task + create root Job
+            agent.job.spawn_request          → create child Job(s) under same/new Task
+            runtime.job.completed
+                | runtime.job.failed         → 三层证据合成 Job/Task 状态 (§7.3)
+            agent.job.completed
+                | agent.job.failed           → Agent 层终态信号 (§7.3)
+            supervisor.job.*                 → 维护 Pod 生命周期视图
+            observation.*                    → 累积计数；达阈值则 spawn Review Task (§8.2)
     launch_ready_jobs()
-    backfill_supervisor_terminals()    # 30s 窗口兜底，详见 §3.4 启动流程 step 5
-    cursor = latest
+    backfill_supervisor_terminals()          # 30s 窗口兜底，详见 §3.4 启动流程 step 5
+    cursor = latest_event_id
 ```
 
 **注意**：Scheduler **不**调用 analyzer——observation 由 Coordinator 在 Pod 内的 post-success 软阶段产出 (§8.1)，Scheduler 只是它的下游消费者。
@@ -300,7 +324,7 @@ GET  /pods/{pod_id}/containers/{cid}                            → running | ex
 2. emit `supervisor.job.launched`
 3. 启动 Coordinator 容器（传入 bundle repo URL、job ID、Pasloe URL、S3 endpoint 等环境变量）
 4. 等待 Coordinator 退出（= Pod 终结）
-5. **终态兜底**：Pod 终结后短暂窗口内（默认 30s）扫描 Pasloe——若该 job 既无 `job.completed/failed` 也无 `agent.job.failed`，emit `supervisor.job.failed`（含 Pod 退出码、容器状态等环境证据）；若已有 `job.completed`（即异常退出发生在 post-success 软阶段），仅记 `supervisor.coordinator_post_completion_crash`，不改 Job 终态（详见 §7.3）
+5. **终态兜底**：Pod 终结后短暂窗口内（默认 30s）扫描 Pasloe——若该 job 既无 `runtime.job.completed/failed` 也无 `agent.job.failed`，emit `supervisor.job.failed`（含 Pod 退出码、容器状态等环境证据）；若已有 `runtime.job.completed`（即异常退出发生在 post-success 软阶段），仅记 `supervisor.coordinator_post_completion_crash`，不改 Job 终态（详见 §7.3）
 6. 回收 Pod
 7. 根据三层证据合成 Task 状态（见 §7.3）
 
@@ -341,10 +365,10 @@ Coordinator 已完成重型准备（git clone、S3 download、sidecar 启动）�
 
 **目的**：组装 LLM 所需的完整上下文。
 
-调用 Role 定义的 `context_fn`，产出：
-- System prompt（来自 Bundle 的 `prompts/`）
-- 上下文片段（来自 Bundle 的 `contexts/`，如历史事件摘要、脚本目录列表等）
-- 工具列表（来自 Role 配置）
+基于 Role 配置产出：
+- System prompt：来自 Bundle 的 `prompts/`（Role 里用路径引用，或直接给字面量）
+- 上下文片段：按 `JobSpec.context_sections` 列出的名字，依次调用 Bundle `contexts/` 里 `@context_provider` 修饰的函数，拼接其返回值
+- 工具列表：按 `JobSpec.tools` 从 built-in 和 Bundle `tools/` 解析
 
 **性质**：
 - 纯只读数据组装，无副作用
@@ -355,38 +379,46 @@ Coordinator 已完成重型准备（git clone、S3 download、sidecar 启动）�
 **目的**：LLM 循环 + 工具调度。核心执行阶段。
 
 ```
+t_start = now()
 while not done:
+    if now() - t_start > job_wall_clock_budget:
+        raise JobTimeoutExceeded
     response = llm.chat(messages, tools)
+    event.emit(agent.llm.request / agent.llm.response)
     if response.tool_calls:
         for call in tool_calls:
             result = dispatch(call)
             messages.append(result)
-            trace.emit(tool.called / tool.result)
+            event.emit(agent.tool.called / agent.tool.result)
+        idle_count = 0
     else:
         idle_count += 1
         if idle_count >= 2:
             done = True
-    trace.emit(llm.request / llm.response)
 ```
 
 **退出条件**：
 - LLM 连续两轮不调用工具（idle detection）
-- 达到最大迭代次数
-- 达到 Job 超时
+- 达到最大迭代次数 (`max_iterations`，默认 30)
+- 达到 Job wall-clock 超时 (`job_timeout_seconds`，默认 **8 小时**；Bundle 可在 bundle.yaml 或 Role 粒度覆盖)
 
 > idle detection 的"两轮"阈值是 v1 的经验值，非原则。实际阈值和判定方式（如是否区分响应内容）应被 observation 纳入监控，允许通过 implementer Job 调整。
+
+> Job wall-clock 超时放得很宽（默认 8h）——目的是兜底失控 agent，不是限制正常任务。短任务可以跑完，长任务（如大规模 Factorio 脚本调试）也有足够空间。超时 → emit `agent.job.failed`，Coordinator 接力走 finalize 失败路径。
 
 ### 4.4 Finalization
 
 **目的**：提交执行产物，准备收尾数据。
 
 执行 Role 定义的 `finalization_fn`：
-- 在 /volumes/target 中 git commit（不 push——push 由 Coordinator 负责）
-- 新产出的大文件放入 /volumes/artifacts，更新 artifacts.yaml，一并 commit
-- 变更存在性检查（hallucination gate：无变更 → 标记失败）
-- 通过 unix socket 通知 Coordinator："Agent 完成"，附带退出状态和 metadata
+- 在 target workspace 中 git commit（Phase 0 由 Runner 同时 push；Phase 1+ 由 Coordinator 接手 push）
+- 新产出的大文件放入 artifacts 目录，更新 artifacts.yaml，一并 commit（Phase 1+）
+- **Hallucination gate（可选）**：Role 可声明 `require_commit=True`，要求 finalize 阶段必须产出至少一个 commit；违反则 Job 失败。对 planner/evaluator 等本来不产 commit 的 Role，默认关闭。
+- Phase 1+：通过 unix socket 通知 Coordinator："Agent 完成"，附带退出状态和 metadata
 
-**Agent 不负责**：git push、S3 上传、emit job.completed、跑 observation analyzer——这些由 Coordinator finalize 完成（含 runtime/finalize 层 + post-success 软阶段，详见 §3.2、§8.1）。
+**Agent 不负责**（Phase 1+）：S3 上传、emit `runtime.job.completed`、跑 observation analyzer——这些由 Coordinator finalize 完成（含 runtime/finalize 层 + post-success 软阶段，详见 §3.2、§8.1）。
+
+**Phase 0 简化**：没有 Coordinator，Runner 直接完成：git push bundle/target、emit `agent.job.completed`；没有 S3、没有 observation。
 
 ---
 
@@ -394,32 +426,36 @@ while not done:
 
 ### 5.1 Bundle 仓库结构
 
+**Bundle 是一个远程 git 仓库——Runner/Coordinator 始终通过 `git clone <URL>` 拉取，不接受宿主路径挂载或本地目录直接喂入容器。**即使开发期调试本地改动，也必须 `git push` 到一个可 clone 的远端（可以是 localhost 上的裸仓或局域网 gitea）后，再由 Runner clone。
+
 ```
-factorio-bundle/
+factorio-bundle/                         (git repo)
 ├── bundle.yaml              # 元数据 + 环境声明
-├── artifacts.yaml           # 大文件 S3 引用清单
-├── roles/                   # 角色定义 (Python)
+├── artifacts.yaml           # 大文件 S3 引用清单 (Phase 1+)
+├── roles/                   # 角色定义 (Python)           [Phase 0 必需]
 │   ├── worker.py
 │   ├── planner.py
 │   ├── evaluator.py
 │   └── implementer.py
-├── prompts/                 # LLM 系统提示 (Markdown)
+├── prompts/                 # LLM 系统提示 (Markdown)     [Phase 0 必需]
 │   ├── worker.md
 │   └── evaluator.md
-├── tools/                   # 自定义工具 (Python)
+├── tools/                   # 自定义工具 (Python)         [Phase 0 可选]
 │   └── call_script.py
-├── contexts/                # 上下文组装器 (Python)
+├── contexts/                # 上下文组装器 (Python)       [Phase 0 可选]
 │   ├── task_history.py
 │   └── script_catalog.py
-├── capabilities/            # 环境管理 (Python)
+├── capabilities/            # 环境管理 (Python)           [Phase 1+]
 │   ├── rcon_bridge.py       # setup: 启动/验证 RCON; finalize: 清理
 │   └── git_workspace.py     # setup: workspace 准备; finalize: commit 检查
-├── scripts/                 # 领域脚本
+├── scripts/                 # 领域脚本                    [bundle 自定义]
 │   └── scan_resources.lua
-└── observations/            # 后置分析器 (Python)
+└── observations/            # 后置分析器 (Python)         [Phase 2+]
     ├── tool_repetition.py
     └── budget_variance.py
 ```
+
+**Phase 0 最小 Bundle**：`roles/` + `prompts/` 即可。其他目录在相应 Phase 引入。
 
 ### 5.2 bundle.yaml
 
@@ -488,6 +524,8 @@ artifacts:
 
 Bundle 只有 `main` 一个长期分支；并发 Job 在 `job/<job_id>` 临时分支上工作，合并回 main 后删除。Pod 提供完整的容器级隔离边界，不通过多分支区分信任等级。
 
+> Bundle 是**远程 git repo**（§5.1）；所有 clone/push 都走 HTTPS 或 SSH，不走宿主挂载。Phase 0 的 Runner 直接 push 到 remote，Phase 1+ 由 Coordinator push。
+
 ```
 factorio-bundle (git repo)
 │
@@ -537,8 +575,8 @@ Bundle 中以下目录是显式的可演化点——Agent 可通过 implementer 
 │  │ · 加载 capability│  │ · LLM 调用   │  │ · Factorio   │  │
 │  │ · 调用 Trenni API│  │ · Tool 分派  │  │   Server     │  │
 │  │ · git clone/push │  │ · git commit │  │ · 或其他服务 │  │
-│  │ · S3 download/   │  │ · Emit event │  │              │  │
-│  │   upload         │  │   / trace    │  │              │  │
+│  │ · S3 download/   │  │ · Emit events│  │              │  │
+│  │   upload         │  │              │  │              │  │
 │  └──────┬───────────┘  └──────┬───────┘  └──────┬───────┘  │
 │         │                     │                  │          │
 │         └───── shared named volumes + localhost ─┘          │
@@ -597,7 +635,7 @@ Trenni (宿主)                         Pod 内部
    │                                  │ 13. Preparation: 检查环境      │
    │                                  │ 14. Context: 组装 LLM 上下文   │
    │                                  │ 15. Agent Loop: LLM + tools    │
-   │                                  │     · emit traces → Pasloe     │
+   │                                  │     · emit events → Pasloe     │
    │                                  │ 16. Finalization:              │
    │                                  │     · git commit (target-vol)  │
    │                                  │     · 新大文件 → artifacts-vol │
@@ -613,11 +651,12 @@ Trenni (宿主)                         Pod 内部
    │                                  │ 20. 检测 artifacts.yaml 变更  │
    │                                  │     → hash 校验 → S3 upload   │
    │                                  │ 21. git push (bundle + target) │
-   │                                  │ 22. Emit job.completed/failed  │
+   │                                  │ 22. Emit runtime.job.           │
+   │                                  │     completed/failed           │
    │                                  │     → Pasloe (Job 终态固化)   │
    │                                  │ ──── post-success 软阶段 ──── │
    │                                  │ 23. 加载 observations/         │
-   │                                  │     → 查 traces → 跑 analyzer │
+   │                                  │     → 查 events → 跑 analyzer │
    │                                  │     → emit observation.*      │
    │                                  │     (失败仅记 analyzer_failed) │
    │                                  │ 24. Coordinator 退出           │
@@ -670,64 +709,64 @@ GET    /pods/{pod_id}
 
 ## 7. Event 模型
 
-### 7.1 Lifecycle Events
+所有事件统一写入 Pasloe `events` 表，按领域扩展 `detail_*` 表（§3.1）。系统没有独立的 "Trace" 类别——高频的 LLM/Tool/领域交互与低频的 Job/Task 生命周期共用同一存储路径，区别只在于映射到哪张 detail 表。
 
-系统组件间的状态变更通知。低频，永久保留。
+### 7.1 事件命名约定
 
-```
-# 任务触发
-trigger.manual              # 用户手动提交
-trigger.external            # 外部事件 (GitHub webhook 等)
+`<layer>.<domain>.<state>` 三段式：
 
-# Job 生命周期 —— 三层证据 (沿用 ADR-0020)
-supervisor.job.launched     # Trenni 创建 Pod 时
-supervisor.job.failed       # Trenni 探测到 Pod 异常退出 / 缺失终态信号时
-agent.job.started           # Agent 容器开始执行
-agent.job.completed         # Agent loop 正常退出
-agent.job.failed            # Agent loop 异常退出
-job.completed               # Coordinator finalize 全部成功 (runtime/finalize 层)
-job.failed                  # Coordinator finalize 任一失败
+| 段 | 含义 | 常见取值 |
+|---|---|---|
+| **layer** | 哪个组件产出 | `trigger`、`agent`、`runtime`、`supervisor`、`orchestrator`、`observation`、bundle 自定义（如 `factorio`）|
+| **domain** | 事件属于哪个领域（决定 detail 表）| `job`、`task`、`llm`、`tool`、`stage`、`rcon`、`entity` …|
+| **state** | 领域内的状态位 | `started`、`completed`、`failed`、`launched`、`request`、`response`、`called`、`result`、`spawn_request` …|
 
-# Task 生命周期
-task.created                # 新 Task 创建
-task.completed              # Task 目标达成
-task.failed                 # Task 失败
+入站时 Pasloe 按 domain 路由到对应 detail 表；`state` 字段直接存 event.type 最后一段。
 
-# 编排
-job.spawn_request           # Agent 请求创建新 Job
-
-# Observation (由 Coordinator post-success 软阶段产出)
-observation.*               # 各类分析结果
-observation.analyzer_failed # 单个 analyzer 异常
-observation.stage_timeout   # 整个 analyzer 阶段超时
-
-# Post-success 诊断 (不进入 Job 终态合成)
-supervisor.coordinator_post_completion_crash
-```
-
-### 7.2 Trace Events
-
-LLM、工具和领域交互的详细记录。高频，提供索引，可按 TTL 过期。
+### 7.2 标准事件清单
 
 ```
-# LLM 领域
-llm.request                 # 向 LLM 发送的完整消息
-llm.response                # LLM 返回的完整消息
+# —— Trigger 层 ——
+trigger.manual.received              # 用户手动提交
+trigger.external.received            # 外部事件 (GitHub webhook 等)
 
-# Tool 领域
-tool.called                 # 工具被调用 (含参数)
-tool.result                 # 工具返回结果
+# —— Job 领域（跨 layer，共享 detail_jobs 表，用 layer + state 区分）——
+supervisor.job.launched              # Trenni 创建 Pod
+supervisor.job.failed                # 容器 / Pod 不可恢复失败
+supervisor.coordinator_post_completion_crash  # post-success 软阶段崩溃（诊断，不改终态）
+agent.job.started                    # Agent 容器开始执行
+agent.job.completed                  # Agent loop 正常退出
+agent.job.failed                     # Agent loop 异常退出
+agent.job.spawn_request              # Agent 请求创建新 Job
+runtime.job.completed                # Coordinator finalize 全部成功（Job 终态固化）
+runtime.job.failed                   # Coordinator finalize 任一失败
 
-# 领域特定 (按 bundle 扩展)
-factorio.rcon.sent          # RCON 命令发送
-factorio.rcon.received      # RCON 响应
-factorio.entity.*           # 实体操作记录
+# —— Task 领域（detail_tasks 表）——
+orchestrator.task.created
+orchestrator.task.completed
+orchestrator.task.failed
 
-# 阶段
-stage.transition            # 阶段转换
+# —— LLM 领域（detail_llm 表）——
+agent.llm.request                    # 向 LLM 发送的消息
+agent.llm.response                   # LLM 返回的消息（自动算 cost_estimate）
+
+# —— Tool 领域（detail_tools 表）——
+agent.tool.called                    # 工具被调用 (含参数)
+agent.tool.result                    # 工具返回结果
+
+# —— Stage 领域（可选，detail 表随实现决定）——
+agent.stage.transition               # 阶段转换
+
+# —— Observation 领域（由 Coordinator post-success 软阶段产出）——
+observation.<analyzer_name>          # 具体 analyzer 的发现
+observation.analyzer_failed          # 单个 analyzer 异常
+observation.stage_timeout            # 整个 analyzer 阶段超时
+
+# —— Bundle 自定义领域（bundle 注册 detail 表）——
+factorio.rcon.sent                   # RCON 命令发送
+factorio.rcon.received               # RCON 响应
+factorio.entity.*                    # 实体操作记录
 ```
-
-所有 Trace 带 `job_id` + `type` 索引，支持按领域前缀过滤和统计查询。
 
 ### 7.3 Job 终态合成（沿用 ADR-0020）
 
@@ -736,46 +775,52 @@ Job 的规范终态不是任意单一事件，而是三层证据的统一解释�
 | 层 | 信号事件 | 缺失含义 |
 |---|---|---|
 | Agent | `agent.job.completed` / `agent.job.failed` | Agent loop 未走完（崩溃 / OOM in Agent 容器） |
-| Runtime / Finalize | `job.completed` / `job.failed` (Coordinator emit) | Coordinator 未到 finalize 或 finalize 抛异常前崩溃 |
-| Supervisor | `supervisor.job.launched` 后，必须有上面两层任一终态信号；否则 Trenni 在 Pod 终结时补发 `supervisor.job.failed` | 容器 / Pod 层面的不可恢复失败（image pull、OOMKilled、节点宕机等） |
+| Runtime / Finalize | `runtime.job.completed` / `runtime.job.failed` (Coordinator emit) | Coordinator 未到 finalize 或 finalize 抛异常前崩溃 |
+| Supervisor | `supervisor.job.launched` 后必须有上面两层任一终态信号；否则 Trenni 在 Pod 终结时补发 `supervisor.job.failed` | 容器 / Pod 层面的不可恢复失败（image pull、OOMKilled、节点宕机等） |
 
 **合成规则**（Trenni 与投影侧共享）：
 
 ```
 terminal_state(job_id) =
-    if exists supervisor.job.failed         → failed (cause = supervisor)
-    elif exists job.failed                  → failed (cause = finalize)
-    elif exists agent.job.failed            → failed (cause = agent)
-    elif exists job.completed
-         AND exists agent.job.completed     → completed
-    else                                    → indeterminate
+    if exists supervisor.job.failed              → failed (cause = supervisor)
+    elif exists runtime.job.failed               → failed (cause = finalize)
+    elif exists agent.job.failed                 → failed (cause = agent)
+    elif exists runtime.job.completed
+         AND exists agent.job.completed          → completed
+    else                                         → indeterminate
 ```
 
 `indeterminate` 不应被任何投影渲染为 "completed"。Trenni 的 supervisor 层兜底逻辑会在 Pod 终结后短暂窗口（如 30s）内将 `indeterminate` 转为 `supervisor.job.failed`。
 
+**Phase 0 的单层判定**：Phase 0 没有 Coordinator 和 Supervisor，Runner 直接产出 `agent.job.*`。Job 终态在 Phase 0 就是 `agent.job.completed` / `agent.job.failed`，不走三层合成。三层合成从 Phase 1（引入 Coordinator + Trenni 的 Pod 生命周期管理）起生效。
+
 **Post-success 阶段的事件不进入终态合成**：
 
-`observation.*`、`observation.analyzer_failed`、`observation.stage_timeout`、`supervisor.coordinator_post_completion_crash` 都属于 Coordinator 在 emit `job.completed` 之后产生的事件（详见 §8.1）。它们不参与上述合成规则——Job 终态在 `job.completed` emit 时已固化，post-success 阶段的任何失败仅作诊断信号，不能把已固化的 `completed` 反转为 `failed`。
+`observation.*`、`observation.analyzer_failed`、`observation.stage_timeout`、`supervisor.coordinator_post_completion_crash` 都属于 Coordinator 在 emit `runtime.job.completed` 之后产生的事件（详见 §8.1）。它们不参与上述合成规则——Job 终态在 `runtime.job.completed` emit 时已固化，post-success 阶段的任何失败仅作诊断信号，不能把已固化的 `completed` 反转为 `failed`。
 
-具体地：若 Trenni 看到 Pod 异常退出但 Pasloe 中已有 `job.completed`，**不补发 `supervisor.job.failed`**，仅记 `supervisor.coordinator_post_completion_crash`。
+具体地：若 Trenni 看到 Pod 异常退出但 Pasloe 中已有 `runtime.job.completed`，**不补发 `supervisor.job.failed`**，仅记 `supervisor.coordinator_post_completion_crash`。
 
 ### 7.4 外部事件接入
 
 ```
-GitHub Webhook ─→ Ingress Adapter ─→ Pasloe (trigger.external)
-CI Notification ─→                        ↓
-Manual CLI ─────→                    Scheduler 消费
+GitHub Webhook ─→ Ingress Adapter ─→ Pasloe (/ingress)
+                                       │
+                                       ↓
+                                   ingress_events → events + detail (promote)
+                                       │
+                                       ↓
+                                   Trenni GET /events 消费
 ```
 
-每个外部来源一个独立的 Adapter 服务。
+每个外部来源一个独立的 Adapter 服务，写入 `/ingress`（带 idempotency_key）。Pasloe 的入站 worker 负责把 ingress_events promote 到 events 主表。
 
 ### 7.5 事件中的引用
 
-Events 和 Traces 的 `data` 字段中可包含指向外部资源的 URI：
+Event 的 `data` 字段中可包含指向外部资源的 URI：
 
 ```json
 {
-  "type": "job.completed",
+  "type": "runtime.job.completed",
   "data": {
     "job_id": "xxx",
     "summary": "...",
@@ -798,27 +843,29 @@ Events 和 Traces 的 `data` 字段中可包含指向外部资源的 URI：
 - 大文件 → `s3://` URI
 - 小数据 → 直接内联在 event data 中
 
+**`bundle_sha` 是 Job 事件的标配字段**——`agent.job.started` / `runtime.job.completed` 都应在 `data` 中带 `bundle_sha`，作为演化对比和 `published_refs` 构造的锚点。
+
 ---
 
 ## 8. Observation 与演化闭环
 
 ### 8.1 Observation 作为 Coordinator finalize 的 post-success 阶段
 
-Observation analyzer 是**确定性纯函数**：输入 traces，输出 observation 事件。它的职责粒度与 Job 完全对齐——只看本 Job 的 traces，不跨 Job 聚合。因此放在 Job 的 Pod 内、Coordinator finalize 末尾执行最自然：bundle 代码留在 bundle 的 Pod 里运行，零额外组件、零依赖污染、零跨进程协调。
+Observation analyzer 是**确定性纯函数**：输入本 Job 的 events（含领域 detail 派生的结构化列），输出 observation 事件。它的职责粒度与 Job 完全对齐——只看本 Job 的 events，不跨 Job 聚合。因此放在 Job 的 Pod 内、Coordinator finalize 末尾执行最自然：bundle 代码留在 bundle 的 Pod 里运行，零额外组件、零依赖污染、零跨进程协调。
 
 **触发位置**：Coordinator finalize 拆为两个子阶段——
 
 ```
 Coordinator finalize:
     1. 收 Agent 完成信号
-    2. git push (bundle + target)             ┐
-    3. S3 upload (artifacts.yaml diff)        │ runtime/finalize 层
-    4. 任一失败 → emit job.failed → 退出      │ (失败计入 Job 终态)
-    5. 全部成功 → emit job.completed          ┘ ← Job 终态在此固化
+    2. git push (bundle + target)              ┐
+    3. S3 upload (artifacts.yaml diff)         │ runtime/finalize 层
+    4. 任一失败 → emit runtime.job.failed → 退出│ (失败计入 Job 终态)
+    5. 全部成功 → emit runtime.job.completed   ┘ ← Job 终态在此固化
     ─────────────────────────────────────────────
     6. 加载 observations/ 目录下的 analyzer    ┐
-    7. 查 Pasloe traces (按本 job_id)         │
-    8. 逐个调用 analyzer(traces)              │ post-success 软阶段
+    7. 查 Pasloe events (按本 job_id)          │
+    8. 逐个调用 analyzer(events)               │ post-success 软阶段
     9. emit observation.*                     │ (失败不影响 Job 终态)
    10. analyzer 异常 → emit                   │
        observation.analyzer_failed            │
@@ -830,19 +877,20 @@ Coordinator finalize:
 **约束**：
 
 1. **不递归**：observation.* 不在 Coordinator 触发链上，自动满足，无需事件类型白名单。
-2. **幂等**：每个 `(job_id, analyzer_name, analyzer_sha)` 只允许产出一次 observation。键的用途：
+2. **幂等**：每个 `(job_id, analyzer_name)` 只允许产出一次 observation。键的用途：
    - 同一 Job 万一被 replay（理论上不该发生）的去重
    - 离线 backfill 工具（§8.3）的去重
+   - 约束前提：Job 绑定一个固定的 `bundle_sha`，所以同一 `(job_id, analyzer_name)` 下 analyzer 的源码也是固定的，无需把 analyzer 版本显式编进键里。想针对同一 Job 用新 analyzer 版本重跑，须显式通过 backfill 工具带上 `--force` / `--run-tag` 绕过去重。
 3. **隔离失败**：单个 analyzer 抛异常不影响其他 analyzer，逐个 try/except。
 4. **资源限制**：Coordinator 给 analyzer 阶段单独设超时（默认 30s 总预算）；超时则中断剩余 analyzer 并 emit `observation.stage_timeout`。
 5. **依赖**：analyzer 跑在 Coordinator 容器里，可调用 Coordinator 镜像 + bundle pyproject.toml 提供的 Python 依赖，与 bundle 其他代码共用一套环境。
 
-**对 Trenni 的影响**：Trenni 完全不接触 analyzer——既不调用，也不为其状态合成兜底。如果 Coordinator 在第 5 步之后、第 11 步之前崩溃（比如 analyzer OOM 拖死容器），Trenni 看到 Pod 异常退出但**已有 `job.completed`**，不补发 `supervisor.job.failed`，仅记一条诊断事件 `supervisor.coordinator_post_completion_crash`。Job 仍然 = completed。
+**对 Trenni 的影响**：Trenni 完全不接触 analyzer——既不调用，也不为其状态合成兜底。如果 Coordinator 在第 5 步之后、第 11 步之前崩溃（比如 analyzer OOM 拖死容器），Trenni 看到 Pod 异常退出但**已有 `runtime.job.completed`**，不补发 `supervisor.job.failed`，仅记一条诊断事件 `supervisor.coordinator_post_completion_crash`。Job 仍然 = completed。
 
 ### 8.2 演化闭环
 
 ```
-Task 执行 → 产出 Traces → Coordinator post-success 阶段跑 analyzer → observation 事件
+Task 执行 → 产出 Events → Coordinator post-success 阶段跑 analyzer → observation 事件
                                                       │
                                                       ↓ 累积
                                                Scheduler 检测到
@@ -871,9 +919,9 @@ Task 执行 → 产出 Traces → Coordinator post-success 阶段跑 analyzer �
 
 这是 backfill 场景，不在正常流程里支持。处理方式：
 
-- 提供独立 CLI 工具 `yoitsu-analyzer-backfill --bundle <path> --analyzer <name> --since <ts>`
-- 工具直接 import bundle 的 analyzer 函数，从 Pasloe 拉对应 job_id 的 traces，跑 analyzer，emit observation 事件
-- idempotency 键 `(job_id, analyzer_name, analyzer_sha)` 保证可重入，多次跑不重复
+- 提供独立 CLI 工具 `yoitsu-analyzer-backfill --bundle-url <git URL> --bundle-sha <sha> --analyzer <name> --since <ts>`
+- 工具先 git clone bundle 到临时目录（保持与运行时一致的"远程获取"语义），import analyzer 函数，从 Pasloe 拉对应 job_id 的 events + 领域 detail（如 detail_llm、detail_tools）喂给 analyzer，emit observation 事件
+- idempotency 键 `(job_id, analyzer_name)` 保证默认重入无副作用；要针对老 job 用新 analyzer 版本重跑，通过 `--force` / `--run-tag <tag>` 显式产出新一轮 observation（tag 作为 event.data 字段）
 - 工具是 ad-hoc 操作，不在 Scheduler / Coordinator / 自动调度链中
 
 不实现这个工具不会阻塞任何 MVP 阶段；当首次出现"想用新 analyzer 重看老数据"的需求时再写即可。
@@ -882,40 +930,58 @@ Task 执行 → 产出 Traces → Coordinator post-success 阶段跑 analyzer �
 
 ## 9. MVP 阶段划分
 
-### Phase 0: 单 Job 执行
+### Phase 0: 单 Job 执行（Podman 起步）
 
-**目标**：一个 Job 能从头到尾跑完，产出 Event 和 Trace。不含调度、不含 Pod——手动启动 Runner 进程验证核心执行逻辑。
+**目标**：一个 Job 能从头到尾跑完，产出统一的 Event 流（主表 + 领域 detail）。不含 Scheduler、不含 Pod 编排——**但所有服务已经容器化，通过 Podman quadlet 部署**；Runner 本身也是容器镜像，不作为宿主进程运行。后期迁 k8s 时这套编排语义可直接平移。
 
 **功能清单**：
-- [ ] Pasloe v2
-  - [ ] append / poll / query 接口
-  - [ ] 双表：events + traces，traces 带 type 前缀索引
-  - [ ] PostgreSQL 后端
-  - [ ] HTTP API (FastAPI)
-- [ ] Runner (Agent 前身，直接作为进程运行)
+- [ ] Pasloe v2（沿用 v1 领域表模型）
+  - [ ] `events` + `sources` + `ingress_events` + `outbox_events` 主表
+  - [ ] `detail_llm` / `detail_tools` / `detail_jobs` / `detail_tasks` detail 表
+  - [ ] 按 `event.type` 第二段路由到 detail 表的入库 pipeline
+  - [ ] PostgreSQL 后端（dev 可退化 SQLite）
+  - [ ] HTTP API (FastAPI)：`POST /events`、`GET /events`、`GET /<domain>` 领域过滤
+  - [ ] Alembic 迁移
+- [ ] Runner 容器（Agent 前身，独立镜像）
   - [ ] 4 阶段流水线（单一路径，无双轨）
+  - [ ] 启动时 `git clone <BUNDLE_URL>` + `git clone <TARGET_URL>` 到容器内 workspace
+  - [ ] Finalize 时 `git push` 回 target / bundle 远端
   - [ ] LLM 调用层：OpenAI 兼容接口
-  - [ ] Tool 框架：@tool 装饰器 + schema 生成 + dispatch
-  - [ ] 内置工具：bash、spawn（emit 事件，但无人消费）
-  - [ ] Git 操作：pygit2，clone / commit / push
-  - [ ] Event / Trace emit → Pasloe
+  - [ ] Tool 框架：`@tool` 装饰器 + schema 生成 + dispatch
+  - [ ] 内置工具：`bash`、`spawn`（emit `agent.job.spawn_request`，但 Phase 0 无人消费）
+  - [ ] Git 操作：pygit2
+  - [ ] Event emit → Pasloe（含 `agent.llm.*` / `agent.tool.*` / `agent.stage.transition` / `agent.job.*`）
+  - [ ] Job wall-clock 超时（默认 8h，CLI/env 可覆盖）
 - [ ] Bundle 加载
-  - [ ] 从本地 git 仓库读取 roles/ prompts/ tools/ contexts/
-  - [ ] Role 解析 → JobSpec
+  - [ ] 只接受远程 git URL（HTTPS/SSH），容器内 clone；不接受本地路径挂入
+  - [ ] 读取 `roles/` `prompts/`，可选 `tools/` `contexts/`
+  - [ ] Role 解析 → `JobSpec`（`system_prompt`、`tools`、`context_sections`、`preparation_fn`、`finalization_fn`）
 - [ ] Contracts v2
-  - [ ] Event 类型定义（Pydantic models）
+  - [ ] Event 类型定义（Pydantic models）：`agent.job.started|completed|failed`，带 `bundle_sha` 字段
+- [ ] 部署
+  - [ ] Podman quadlet：pasloe + postgres pod，开机自启
+  - [ ] Runner 镜像通过 `podman run`（Phase 0 无 Scheduler；后期由 Trenni 拉起）
 
 **冒烟测试**：
 ```
-手动：python -m runner --bundle /path/to/bundle --role worker --goal "..."
-验证：
-  ✓ LLM 被调用，traces 中有 llm.request / llm.response
-  ✓ bash 工具执行成功，traces 中有 tool.called / tool.result
-  ✓ 产出 git commit
-  ✓ Pasloe events 中有 job.started + job.completed
+手动：podman run --rm --network=host \
+        -e BUNDLE_URL=https://... \
+        -e TARGET_URL=https://... \
+        -e ROLE=worker \
+        -e GOAL="..." \
+        -e PASLOE_URL=http://127.0.0.1:8080 \
+        -e OPENAI_API_KEY=... \
+        localhost/yoitsu-v2-runner:dev
+验证:
+  ✓ Runner 启动时完成 git clone，workspace 可读/可写
+  ✓ LLM 被调用，GET /llm?job_id=... 能看到 agent.llm.request / response
+  ✓ bash 工具执行成功，GET /tools?job_id=... 能看到 agent.tool.called / result
+  ✓ 产出 git commit + push 到 target remote
+  ✓ GET /events?job_id=... 有 agent.job.started → agent.job.completed
+  ✓ detail_jobs 对应行正确，detail_llm 带 cost_estimate
 ```
 
-**不含**：Scheduler、Pod、Coordinator、spawn 消费、Task 层、observation、S3
+**不含**：Scheduler、Pod 编排、Coordinator、spawn 消费、Task 层、observation、S3
 
 ---
 
@@ -986,12 +1052,12 @@ Crash recovery:
   - [ ] Coordinator setup: 读 artifacts.yaml → S3 download → volumes
   - [ ] Coordinator finalize: 检测 artifacts.yaml 变更 → S3 upload → git push
 - [ ] Observation post-success 阶段（Coordinator 内）
-  - [ ] Coordinator emit job.completed 之后进入软阶段
-  - [ ] 加载 bundle observations/，按 idempotency 键去重
-  - [ ] 查 traces 表（按本 job_id），跑 analyzer
+  - [ ] Coordinator emit runtime.job.completed 之后进入软阶段
+  - [ ] 加载 bundle observations/，按 `(job_id, analyzer_name)` 幂等键去重
+  - [ ] 查 Pasloe events + 领域 detail（按本 job_id），跑 analyzer
   - [ ] Emit observation.*；analyzer 失败 → emit observation.analyzer_failed
   - [ ] 阶段超时（30s）→ emit observation.stage_timeout
-- [ ] Trenni 兜底新分支：发现 Pod 异常退出但已有 job.completed → 仅记 supervisor.coordinator_post_completion_crash，不改终态
+- [ ] Trenni 兜底新分支：发现 Pod 异常退出但已有 runtime.job.completed → 仅记 supervisor.coordinator_post_completion_crash，不改终态
 - [ ] 累积触发
   - [ ] N 条 observation 累积后自动创建 Review Task (optimizer)
   - [ ] Optimizer → Implementer 链路
@@ -1020,14 +1086,14 @@ Crash recovery:
 **功能清单**：
 - [ ] 多 Bundle 注册和并行调度
 - [ ] Ingress Adapter
-  - [ ] GitHub webhook → trigger.external
+  - [ ] GitHub webhook → trigger.external.received
   - [ ] 其他 CI/CD 事件源
 - [ ] Bundle 演化审查
   - [ ] git log / diff 可视化
   - [ ] 人类 review 不良变更 → git revert
 - [ ] Dashboard / TUI
   - [ ] Task/Job 状态可视化
-  - [ ] Trace 查看
+  - [ ] Event 查看（按领域过滤：`/llm`、`/tools`、`/jobs` …）
   - [ ] Observation 趋势
 - [ ] 大文件管理
   - [ ] S3 GC 策略（清理未引用的旧版本）
@@ -1040,17 +1106,20 @@ Crash recovery:
 
 | 方面 | v1 | v2 |
 |------|-----|-----|
-| 核心概念数 | 34 个术语 | 7 个 |
+| 核心概念数 | 34 个术语 | 6 个 |
 | Scheduler | 2460 行 God Object，执行 bundle 代码 | 事件消费 + 调度 + 容器原语 API，不执行 bundle 代码 |
 | Pod 内编排 | 无 (单 container) | Coordinator 引导，Agent/Sidecar 由 capability 动态拉起 |
 | Runner 路径 | 双轨 (capability + preparation_fn) | 单一 4 阶段路径 |
+| Event Store | 领域表模型（events + detail_*） | **沿用 v1 领域表模型**；去掉 v1 的 Webhook 主路径，Scheduler 改为主动 poll |
+| 事件概念 | events + 领域 detail（无 Trace 概念） | 保持一致——**没有独立 Trace 概念**，LLM/Tool 交互与生命周期事件同表，按 domain 分 detail |
 | 大文件 | 无方案 / 宿主挂载 | S3 + artifacts.yaml 引用 + Coordinator 管理 |
-| Bundle | monorepo evo/, 双分支信任 | 独立 git 仓库，单长期分支 + 临时工作分支 |
+| Bundle 获取 | monorepo evo/ + 宿主挂载目录 | 独立远程 git 仓库，容器内 `git clone` 拉取，**不挂载宿主**；单长期分支 + 临时工作分支 |
 | LLM 适配 | 自建 UnifiedLLMGateway | OpenAI 兼容，单接口 |
 | Git 库 | GitPython | pygit2 |
 | Observation | Scheduler 内执行 analyzer fn，混在调度循环 | Coordinator finalize post-success 软阶段，Pod 内执行；失败不影响 Job 终态 |
-| 宿主挂载 | bind mount 宿主目录 | 全部使用 named volumes + S3，无宿主挂载 |
-| 控制面隔离 | 子进程 (ADR-0021) | Pod 级别隔离 |
+| 宿主挂载 | bind mount 宿主目录 | 全部使用 named volumes + S3 + git clone，无任何宿主挂载 |
+| 控制面隔离 | 子进程 (ADR-0021) | Pod 级别隔离；Phase 0 即已容器化，后期 k8s 平滑迁移 |
+| 部署基座 | systemd + 宿主进程 | **Phase 0 起 Podman quadlet**；Phase 3+ 评估 k8s |
 
 ---
 
@@ -1062,7 +1131,8 @@ yoitsu-v2/
 │   ├── pasloe/
 │   │   ├── app.py           # FastAPI 入口
 │   │   ├── store.py         # 事件持久化 (PostgreSQL)
-│   │   └── models.py        # Event/Trace 数据模型
+│   │   ├── domains/         # 领域 detail 表 (llm/tools/jobs/tasks)
+│   │   └── models.py        # Event 主表 + Source/Ingress/Outbox 模型
 │   └── pyproject.toml
 │
 ├── runner/                  # Agent 容器代码
@@ -1097,7 +1167,7 @@ yoitsu-v2/
 │
 ├── contracts/               # 共享数据契约
 │   ├── contracts/
-│   │   ├── events.py        # Event / Trace 类型定义
+│   │   ├── events.py        # Event 类型定义 (按 <layer>.<domain>.<state>)
 │   │   └── config.py        # 共享配置模型
 │   └── pyproject.toml
 │
