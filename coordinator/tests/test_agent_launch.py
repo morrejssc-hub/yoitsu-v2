@@ -1,4 +1,9 @@
-from coordinator.main import CoordinatorConfig, _build_agent_launch
+from coordinator.main import (
+    CoordinatorConfig,
+    _build_agent_launch,
+    _resolve_pod_id,
+    _resolve_trenni_api_url,
+)
 
 
 def test_build_agent_launch_uses_pod_scoped_volumes_and_runner_command() -> None:
@@ -51,3 +56,28 @@ def test_build_agent_launch_omits_pasloe_flag_when_url_empty() -> None:
 
     _, command = _build_agent_launch(cfg)
     assert "--pasloe-url" not in command
+
+
+def test_resolve_trenni_api_url_uses_default_when_empty() -> None:
+    cfg = CoordinatorConfig(
+        bundle_repo="git@example.com/bundle.git",
+        target_repo="git@example.com/target.git",
+        job_id="job-123",
+        goal="ship fix",
+        trenni_api_url="",
+        pod_id="yoitsu-abcd",
+    )
+    assert _resolve_trenni_api_url(cfg) == "http://127.0.0.1:9090"
+
+
+def test_resolve_pod_id_from_hostname(monkeypatch) -> None:
+    cfg = CoordinatorConfig(
+        bundle_repo="git@example.com/bundle.git",
+        target_repo="git@example.com/target.git",
+        job_id="job-123",
+        goal="ship fix",
+        pod_id="",
+    )
+    monkeypatch.setenv("POD_ID", "")
+    monkeypatch.setenv("HOSTNAME", "yoitsu-abcdef12-coordinator")
+    assert _resolve_pod_id(cfg) == "yoitsu-abcdef12"

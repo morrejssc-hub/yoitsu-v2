@@ -10,6 +10,7 @@ Lifecycle:
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import traceback
 from pathlib import Path
@@ -99,6 +100,26 @@ def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
     return volumes, command
 
 
+def _resolve_trenni_api_url(cfg: CoordinatorConfig) -> str:
+    """Resolve Trenni API URL with a sane local default."""
+    url = (cfg.trenni_api_url or "").strip()
+    return url or "http://127.0.0.1:9090"
+
+
+def _resolve_pod_id(cfg: CoordinatorConfig) -> str:
+    """Resolve pod id from config, with best-effort environment fallback."""
+    if cfg.pod_id:
+        return cfg.pod_id
+    env_pod_id = os.environ.get("POD_ID", "").strip()
+    if env_pod_id:
+        return env_pod_id
+    # Best effort: if hostname is set to "<pod_id>-coordinator", recover pod id.
+    hostname = os.environ.get("HOSTNAME", "").strip()
+    if hostname.endswith("-coordinator") and len(hostname) > len("-coordinator"):
+        return hostname[: -len("-coordinator")]
+    return ""
+
+
 def main() -> None:
     logger.remove()
     logger.add(sys.stderr, level="INFO", format="<level>{level:<8}</level> {message}")
@@ -113,6 +134,7 @@ def main() -> None:
     socket_path = str(Path(cfg.comms_volume) / "agent.sock")
 
     caps = []
+    server: socket.socket | None = None
     runtime_completed = False
     old_artifacts = ArtifactsYaml()
     artifacts_path = bundle_path / "artifacts.yaml"
@@ -153,8 +175,17 @@ def main() -> None:
             run_capability_setup(
                 caps,
                 job_id=cfg.job_id,
-                trenni_url=cfg.trenni_api_url,
-                pod_id=cfg.pod_id,
+                trenni_url=_resolve_trenni_api_url(cfg),
+                pod_id=_resolve_pod_id(cfg),
+            )
+
+        # Resolve runtime values with fallback and fail-fast if pod_id is missing.
+        cfg.trenni_api_url = _resolve_trenni_api_url(cfg)
+        cfg.pod_id = _resolve_pod_id(cfg)
+        if not cfg.pod_id:
+            raise RuntimeError(
+                "POD_ID is required in Phase 1+ coordinator mode. "
+                "Provide POD_ID or run inside '<pod_id>-coordinator' hostname context."
             )
 
         # ----------------------------------------------------------------
@@ -169,20 +200,14 @@ def main() -> None:
         agent_env = _build_agent_env(cfg, bundle_sha)
         agent_volumes, agent_command = _build_agent_launch(cfg)
 
-        if cfg.trenni_api_url and cfg.pod_id:
-            with TrenniContainerClient(cfg.trenni_api_url) as trenni:
-                trenni.start_container(
-                    cfg.pod_id,
-                    name="agent",
-                    image=cfg.agent_image,
-                    env=agent_env,
-                    volumes=agent_volumes,
-                    command=agent_command,
-                )
-        else:
-            logger.warning(
-                f"[{cfg.job_id}] No TRENNI_API_URL or POD_ID — skipping Agent container start. "
-                "Set TRENNI_API_URL and POD_ID for Phase 1 container mode."
+        with TrenniContainerClient(cfg.trenni_api_url) as trenni:
+            trenni.start_container(
+                cfg.pod_id,
+                name="agent",
+                image=cfg.agent_image,
+                env=agent_env,
+                volumes=agent_volumes,
+                command=agent_command,
             )
 
         # ----------------------------------------------------------------
@@ -260,6 +285,15 @@ def main() -> None:
             })
         sys.exit(1)
     finally:
+        if server is not None:
+            try:
+                server.close()
+            except Exception:
+                pass
+            try:
+                os.unlink(socket_path)
+            except FileNotFoundError:
+                pass
         emitter.close()
 
 
