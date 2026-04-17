@@ -1,0 +1,9 @@
+[Unit]
+Description=Yoitsu v2 — Pasloe + PostgreSQL pod
+
+[Pod]
+PodName=yoitsu-v2
+PublishPort=8080:8080
+
+[Install]
+WantedBy=default.target

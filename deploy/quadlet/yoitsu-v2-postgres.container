@@ -1,0 +1,31 @@
+[Unit]
+Description=Yoitsu v2 PostgreSQL
+
+[Container]
+ContainerName=yoitsu-v2-postgres
+Image=docker.io/library/postgres:17
+Pull=newer
+Pod=yoitsu-v2.pod
+StartWithPod=true
+
+EnvironmentFile=%h/.config/containers/systemd/yoitsu-v2/postgres.env
+
+Volume=yoitsu-v2-postgres-data.volume:/var/lib/postgresql/data:Z
+
+HealthCmd=pg_isready -h 127.0.0.1 -p 5432 -U yoitsu -d pasloe_v2
+HealthStartupCmd=pg_isready -h 127.0.0.1 -p 5432 -U yoitsu -d pasloe_v2
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartupInterval=5s
+HealthStartupRetries=40
+Notify=healthy
+LogDriver=journald
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

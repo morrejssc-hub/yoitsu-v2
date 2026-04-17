@@ -1,0 +1,31 @@
+[Unit]
+Description=Yoitsu v2 Pasloe (Event Store)
+After=yoitsu-v2-postgres.service
+Requires=yoitsu-v2-postgres.service
+
+[Container]
+ContainerName=yoitsu-v2-pasloe
+Image=localhost/yoitsu-v2-pasloe:dev
+Pull=never
+Pod=yoitsu-v2.pod
+StartWithPod=true
+
+EnvironmentFile=%h/.config/containers/systemd/yoitsu-v2/pasloe.env
+
+HealthCmd=curl -sf http://127.0.0.1:8080/health
+HealthStartupCmd=curl -sf http://127.0.0.1:8080/health
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartupInterval=5s
+HealthStartupRetries=30
+Notify=healthy
+LogDriver=journald
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

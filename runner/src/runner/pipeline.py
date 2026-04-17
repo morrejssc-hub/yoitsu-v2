@@ -1,0 +1,265 @@
+"""4-stage job execution pipeline.
+
+Stages:
+  1. Preparation  — validate environment, set up workspace
+  2. Context      — load role, assemble LLM context
+  3. Agent Loop   — LLM + tool dispatch
+  4. Finalization — git commit, emit terminal event
+"""
+
+from __future__ import annotations
+
+import tempfile
+import traceback
+import uuid
+from pathlib import Path
+
+from loguru import logger
+
+from yoitsu_contracts.config import RunnerConfig
+
+from runner.context import load_role, resolve_system_prompt, run_context_providers
+from runner.emit import TraceEmitter
+from runner.git_ops import commit_all_changes, ensure_identity, read_bundle_sha
+from runner.llm import IterationLimitReached, LLMClient
+from runner.tools import ToolDispatcher, build_dispatcher
+
+# The prompt sent when the LLM produces a response with no tool calls,
+# giving it one chance to continue or confirm it's done.
+_IDLE_PROMPT = (
+    "If you have more work to do, continue using tools. "
+    "If you have finished all required work, respond with a brief summary "
+    "and do not call any tools — the job will then complete."
+)
+
+
+def run_pipeline(config: RunnerConfig) -> None:
+    """Execute a single Job from start to finish."""
+    job_id = config.job_id or f"job-{uuid.uuid4().hex[:12]}"
+    emitter = TraceEmitter(config.pasloe)
+
+    bundle_path = Path(config.bundle_path).resolve()
+
+    workspace_was_temp = False
+    workspace: str = config.workspace_path
+
+    try:
+        # ----------------------------------------------------------------
+        # Stage 1: Preparation
+        # ----------------------------------------------------------------
+        _emit_stage(emitter, job_id, "init", "preparation")
+        logger.info(f"[{job_id}] Stage 1: Preparation")
+
+        if not bundle_path.is_dir():
+            raise FileNotFoundError(f"Bundle path not found: {bundle_path}")
+
+        roles_dir = bundle_path / "roles"
+        if not roles_dir.is_dir():
+            raise FileNotFoundError(f"Bundle has no roles/ directory: {bundle_path}")
+
+        if not workspace:
+            workspace = tempfile.mkdtemp(prefix="yoitsu-ws-")
+            workspace_was_temp = True
+            logger.info(f"[{job_id}] Created temp workspace: {workspace}")
+        else:
+            workspace = str(Path(workspace).resolve())
+            logger.info(f"[{job_id}] Using workspace: {workspace}")
+
+        # Load role early to validate it exists (fast failure)
+        spec = load_role(bundle_path, config.role)
+        if spec.preparation_fn:
+            spec.preparation_fn(workspace=workspace, job_id=job_id)
+
+        bundle_sha = read_bundle_sha(bundle_path)
+
+        emitter.emit_event("agent.job.started", job_id=job_id, data={
+            "bundle_path": str(bundle_path),
+            "bundle_sha": bundle_sha,
+            "role": config.role,
+            "goal": config.goal,
+            "workspace": workspace,
+        })
+
+        # ----------------------------------------------------------------
+        # Stage 2: Context
+        # ----------------------------------------------------------------
+        _emit_stage(emitter, job_id, "preparation", "context")
+        logger.info(f"[{job_id}] Stage 2: Context")
+
+        system_prompt = resolve_system_prompt(spec, bundle_path)
+        extra_context = run_context_providers(
+            spec, bundle_path, workspace=workspace, goal=config.goal
+        )
+
+        task_content = config.goal
+        if extra_context:
+            task_content = f"{config.goal}\n\n---\n\n{extra_context}"
+
+        # ----------------------------------------------------------------
+        # Stage 3: Agent Loop
+        # ----------------------------------------------------------------
+        _emit_stage(emitter, job_id, "context", "agent_loop")
+        logger.info(f"[{job_id}] Stage 3: Agent Loop")
+
+        llm = LLMClient(config.llm, emitter, job_id=job_id)
+
+        tools = build_dispatcher(spec.tools, bundle_path, emitter)
+
+        result = _run_agent_loop(
+            job_id=job_id,
+            system_prompt=system_prompt,
+            task_content=task_content,
+            workspace=workspace,
+            llm=llm,
+            tools=tools,
+            emitter=emitter,
+        )
+
+        # ----------------------------------------------------------------
+        # Stage 4: Finalization
+        # ----------------------------------------------------------------
+        _emit_stage(emitter, job_id, "agent_loop", "finalization")
+        logger.info(f"[{job_id}] Stage 4: Finalization")
+
+        if spec.finalization_fn:
+            spec.finalization_fn(workspace=workspace, job_id=job_id, result=result)
+
+        git_ref = _try_git_commit(workspace, config, job_id)
+
+        emitter.emit_event("agent.job.completed", job_id=job_id, data={
+            "summary": result.get("summary", ""),
+            "status": result.get("status", "complete"),
+            "git_ref": git_ref or "",
+        })
+
+        logger.success(
+            f"[{job_id}] Job completed. status={result.get('status')} git_ref={git_ref}"
+        )
+
+    except Exception as exc:
+        tb = traceback.format_exc()
+        logger.error(f"[{job_id}] Job failed: {exc}")
+        emitter.emit_event("agent.job.failed", job_id=job_id, data={
+            "error": str(exc),
+            "traceback": tb,
+            "code": type(exc).__name__,
+        })
+        raise
+    finally:
+        emitter.close()
+        if workspace_was_temp:
+            logger.debug(f"[{job_id}] Temp workspace preserved at {workspace} (not deleted)")
+
+
+# ---------------------------------------------------------------------------
+# Agent loop
+# ---------------------------------------------------------------------------
+
+def _run_agent_loop(
+    *,
+    job_id: str,
+    system_prompt: str,
+    task_content: str,
+    workspace: str,
+    llm: LLMClient,
+    tools: ToolDispatcher,
+    emitter: TraceEmitter,
+) -> dict:
+    """Core LLM + tool loop with idle detection.
+
+    Exits when:
+    - Two consecutive responses with no tool calls (idle detection)
+    - IterationLimitReached
+    """
+    messages: list[dict] = [{"role": "user", "content": task_content}]
+    system_messages = [{"role": "system", "content": system_prompt}]
+
+    idle_pending = False
+    candidate_summary: str | None = None
+
+    try:
+        while True:
+            response = llm.call(system_messages + messages, tools.schemas())
+            messages.append(response.raw_message)
+
+            if not response.tool_calls:
+                text = (response.text or "").strip()
+
+                if not idle_pending:
+                    # First idle response: give LLM a chance to continue
+                    candidate_summary = text or "Task complete."
+                    idle_pending = True
+                    messages.append({"role": "user", "content": _IDLE_PROMPT})
+                    continue
+
+                # Second consecutive no-tool response: done
+                summary = candidate_summary or text or "Task complete."
+                return {"summary": summary, "status": "complete", "messages": messages}
+
+            # Tool calls present: reset idle state
+            idle_pending = False
+            candidate_summary = None
+
+            for tc in response.tool_calls:
+                result = tools.execute(
+                    tc.name, tc.id, tc.arguments, workspace, job_id
+                )
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": result.output,
+                })
+
+    except IterationLimitReached as exc:
+        logger.warning(f"[{job_id}] {exc}")
+        return {
+            "summary": candidate_summary or "Iteration limit reached.",
+            "status": "partial",
+            "messages": messages,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _emit_stage(emitter: TraceEmitter, job_id: str, from_: str, to: str) -> None:
+    emitter.emit_trace("stage.transition", job_id=job_id, data={
+        "from_stage": from_,
+        "to_stage": to,
+    })
+
+
+def _try_git_commit(workspace: str, config: RunnerConfig, job_id: str) -> str | None:
+    """Attempt to commit all changes in the workspace. Returns SHA or None."""
+    import pygit2
+
+    workspace_path = Path(workspace)
+    try:
+        pygit2.Repository(str(workspace_path))
+    except pygit2.GitError:
+        logger.debug(f"[{job_id}] Workspace is not a git repo; skipping commit")
+        return None
+
+    ensure_identity(
+        workspace_path,
+        name=config.git_user_name,
+        email=config.git_user_email,
+    )
+
+    goal_slug = config.goal[:40].replace(" ", "-").replace("/", "-").lower()
+    message = f"yoitsu: {config.role}/{job_id[:8]} — {goal_slug}"
+
+    sha = commit_all_changes(
+        workspace_path,
+        message=message,
+        author_name=config.git_user_name,
+        author_email=config.git_user_email,
+    )
+
+    if sha:
+        logger.info(f"[{job_id}] Git commit: {sha[:12]}")
+    else:
+        logger.info(f"[{job_id}] No changes to commit")
+
+    return sha
