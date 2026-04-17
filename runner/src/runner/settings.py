@@ -29,6 +29,12 @@ class RunnerSettings(BaseSettings):
     git_user_name: str = "Yoitsu Agent"
     git_user_email: str = "agent@yoitsu.local"
 
+    # Phase 1+: volume-based paths (set by Coordinator)
+    bundle_path: str = ""           # /volumes/bundle (read-only)
+    target_path: str = ""           # /volumes/target (read-write workspace)
+    comms_socket: str = ""          # /volumes/comms/agent.sock
+    job_timeout_seconds: int = 28800  # 8h wall-clock budget
+
     model_config = SettingsConfigDict(
         env_prefix="RUNNER_",
         env_file=".env",

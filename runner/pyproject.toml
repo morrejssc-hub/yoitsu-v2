@@ -10,8 +10,13 @@ dependencies = [
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
     "loguru>=0.7",
+    "python-dotenv>=1.0",
     "yoitsu-contracts",
 ]
+
+[project.scripts]
+runner = "runner.cli:main"
+yoitsu = "runner.ctl:main"
 
 [tool.uv.sources]
 yoitsu-contracts = { workspace = true }

@@ -33,6 +33,7 @@ class JobDetail(EventDetailBase):
     state: Mapped[str] = mapped_column(String, nullable=False, index=True)
     role: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     bundle_sha: Mapped[str | None] = mapped_column(String, nullable=True)
+    pod_id: Mapped[str | None] = mapped_column(String, nullable=True)
     code: Mapped[str | None] = mapped_column(String, nullable=True)
     summary: Mapped[str | None] = mapped_column(String, nullable=True)
     git_ref: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -56,6 +57,7 @@ class JobDetail(EventDetailBase):
             state=state,
             role=data.get("role") or None,
             bundle_sha=data.get("bundle_sha") or None,
+            pod_id=data.get("pod_id") or None,
             code=data.get("code") or None,
             summary=summary,
             git_ref=data.get("git_ref") or None,
@@ -67,7 +69,7 @@ class JobDetail(EventDetailBase):
             "layer": self.layer,
             "state": self.state,
         }
-        for key in ("task_id", "role", "bundle_sha", "code", "summary", "git_ref"):
+        for key in ("task_id", "role", "bundle_sha", "pod_id", "code", "summary", "git_ref"):
             v = getattr(self, key)
             if v:
                 payload[key] = v
@@ -170,6 +172,33 @@ async def job_stats(
         "active_job_count": len(all_jobs - terminal_jobs),
         "terminal_job_count": len(terminal_jobs),
     }
+
+
+@router.get("/{job_id}/terminal")
+async def get_job_terminal(
+    job_id: str,
+    db: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """3-layer terminal state synthesis for a job.
+
+    Returns {state: completed|failed|indeterminate, cause: supervisor|finalize|agent|null}.
+    """
+    q = select(JobDetail.state, JobDetail.layer).where(JobDetail.job_id == job_id)
+    rows = (await db.execute(q)).all()
+    states = {(r[1] or "", r[0]) for r in rows}  # set of (layer, state)
+
+    def _has(layer: str, state: str) -> bool:
+        return (layer, state) in states
+
+    if _has("supervisor", "failed"):
+        return {"state": "failed", "cause": "supervisor"}
+    if _has("runtime", "failed"):
+        return {"state": "failed", "cause": "finalize"}
+    if _has("agent", "failed"):
+        return {"state": "failed", "cause": "agent"}
+    if _has("runtime", "completed") and _has("agent", "completed"):
+        return {"state": "completed", "cause": None}
+    return {"state": "indeterminate", "cause": None}
 
 
 domain = EventDomain(

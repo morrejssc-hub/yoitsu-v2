@@ -1,14 +1,16 @@
-"""Pasloe store: append and query functions."""
+"""Pasloe store: persist and query functions for the v1 domain-table schema."""
 
 from __future__ import annotations
 
+import datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from ulid import ULID
 
-from pasloe.models import EventRecord, TraceRecord
+from pasloe.models import EventRecord, IngressRecord, SourceRecord
 
 
 def _new_id() -> str:
@@ -19,13 +21,35 @@ def _encode_cursor(ts: Any, id_: str) -> str:
     return f"{ts.isoformat()}|{id_}"
 
 
-def _decode_cursor(cursor: str) -> tuple[str, str]:
+def _decode_cursor(cursor: str) -> tuple[datetime.datetime, str]:
+    """Parse cursor. Raises ValueError on bad format — caller must handle."""
     ts_str, id_ = cursor.split("|", 1)
-    return ts_str, id_
+    return datetime.datetime.fromisoformat(ts_str), id_
 
 
 # ---------------------------------------------------------------------------
-# Append
+# Sources
+# ---------------------------------------------------------------------------
+
+async def upsert_source(
+    db: AsyncSession,
+    *,
+    source_id: str,
+    metadata: dict | None = None,
+) -> None:
+    stmt = (
+        pg_insert(SourceRecord)
+        .values(id=source_id, metadata_=metadata or {})
+        .on_conflict_do_update(
+            index_elements=[SourceRecord.id],
+            set_={SourceRecord.metadata_: metadata or {}},
+        )
+    )
+    await db.execute(stmt)
+
+
+# ---------------------------------------------------------------------------
+# Direct event append (synchronous path)
 # ---------------------------------------------------------------------------
 
 async def append_event(
@@ -33,128 +57,184 @@ async def append_event(
     *,
     source_id: str,
     type_: str,
-    job_id: str | None,
     data: dict,
-) -> tuple[str, Any]:
-    """Insert one event. Returns (id, ts)."""
+) -> tuple[str, datetime.datetime]:
+    """Insert one event + optional domain detail in one flush. Returns (id, ts)."""
+    await upsert_source(db, source_id=source_id)
+
+    event_id = _new_id()
     record = EventRecord(
-        id=_new_id(),
-        type=type_,
+        id=event_id,
         source_id=source_id,
-        job_id=job_id or None,
+        type=type_,
         data=data,
     )
     db.add(record)
     await db.flush()
     await db.refresh(record)
+
+    _route_to_detail(db, event_id, type_, data)
+
     return record.id, record.ts
 
 
-async def append_trace(
+def _route_to_detail(db: AsyncSession, event_id: str, event_type: str, data: dict) -> None:
+    from pasloe.domains import discover_domains, domain_from_event_type
+    domains = discover_domains()
+    # observation.* events use first segment as layer; route by "observation" domain
+    if event_type.startswith("observation."):
+        domain_name = "observation"
+    else:
+        domain_name = domain_from_event_type(event_type)
+    if domain_name is None:
+        return
+    domain = domains.get(domain_name)
+    if domain is None:
+        return
+    detail = domain.detail_model.from_event(event_id, event_type, data)
+    db.add(detail)
+
+
+# ---------------------------------------------------------------------------
+# Query
+# ---------------------------------------------------------------------------
+
+async def query_events(
     db: AsyncSession,
     *,
-    source_id: str,
-    type_: str,
-    job_id: str,
-    data: dict,
-) -> tuple[str, Any]:
-    """Insert one trace. Returns (id, ts)."""
-    record = TraceRecord(
-        id=_new_id(),
-        type=type_,
-        source_id=source_id,
-        job_id=job_id,
-        data=data,
+    type_: str | None = None,
+    type_prefix: str | None = None,
+    job_id: str | None = None,
+    since: datetime.datetime | None = None,
+    cursor: str | None = None,
+    limit: int = 100,
+) -> tuple[list[dict], str | None]:
+    stmt = (
+        select(EventRecord)
+        .order_by(EventRecord.ts, EventRecord.id)
+        .limit(limit + 1)
     )
-    db.add(record)
-    await db.flush()
-    await db.refresh(record)
-    return record.id, record.ts
-
-
-# ---------------------------------------------------------------------------
-# Query helpers
-# ---------------------------------------------------------------------------
-
-def _apply_filters(stmt, model, *, job_id, type_, type_prefix, since):
-    if job_id:
-        stmt = stmt.where(model.job_id == job_id)
     if type_:
-        stmt = stmt.where(model.type == type_)
+        stmt = stmt.where(EventRecord.type == type_)
     if type_prefix:
-        stmt = stmt.where(model.type.like(f"{type_prefix}%"))
+        stmt = stmt.where(EventRecord.type.like(f"{type_prefix}%"))
+    if job_id:
+        stmt = stmt.where(EventRecord.data["job_id"].as_string() == job_id)
     if since:
-        stmt = stmt.where(model.ts > since)
-    return stmt
+        stmt = stmt.where(EventRecord.ts > since)
+    if cursor:
+        cursor_ts, cursor_id = _decode_cursor(cursor)
+        stmt = stmt.where(
+            (EventRecord.ts > cursor_ts)
+            | ((EventRecord.ts == cursor_ts) & (EventRecord.id > cursor_id))
+        )
+    result = await db.execute(stmt)
+    rows = list(result.scalars())
+
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = _encode_cursor(rows[-1].ts, rows[-1].id) if (rows and has_more) else None
+    return [_record_to_dict(r) for r in rows], next_cursor
 
 
-def _apply_cursor(stmt, model, cursor: str | None):
-    if not cursor:
-        return stmt
-    ts_str, id_ = _decode_cursor(cursor)
-    stmt = stmt.where(
-        (model.ts > text(f"'{ts_str}'::timestamptz"))
-        | ((model.ts == text(f"'{ts_str}'::timestamptz")) & (model.id > id_))
-    )
-    return stmt
-
-
-def _record_to_dict(r: EventRecord | TraceRecord) -> dict:
+def _record_to_dict(r: EventRecord) -> dict:
     return {
         "id": r.id,
         "type": r.type,
         "source_id": r.source_id,
-        "job_id": r.job_id,
         "ts": r.ts.isoformat() if r.ts else None,
         "data": r.data,
     }
 
 
-async def query_events(
+# ---------------------------------------------------------------------------
+# Ingress ops (two-stage path for external sources)
+# ---------------------------------------------------------------------------
+
+async def accept_ingress(
     db: AsyncSession,
     *,
-    job_id: str | None = None,
-    type_: str | None = None,
-    type_prefix: str | None = None,
-    since: str | None = None,
-    cursor: str | None = None,
-    limit: int = 100,
-) -> tuple[list[dict], str | None]:
-    stmt = select(EventRecord).order_by(EventRecord.ts, EventRecord.id).limit(limit + 1)
-    stmt = _apply_filters(stmt, EventRecord, job_id=job_id, type_=type_, type_prefix=type_prefix, since=since)
-    stmt = _apply_cursor(stmt, EventRecord, cursor)
-    result = await db.execute(stmt)
-    rows = list(result.scalars())
+    source_id: str,
+    type_: str,
+    data: dict,
+    idempotency_key: str | None = None,
+) -> str:
+    """Write to ingress_events buffer. Returns ingress id."""
+    await upsert_source(db, source_id=source_id)
+    record = IngressRecord(
+        id=_new_id(),
+        source_id=source_id,
+        type=type_,
+        data=data,
+        idempotency_key=idempotency_key or None,
+    )
+    db.add(record)
+    await db.flush()
+    return record.id
 
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    next_cursor = _encode_cursor(rows[-1].ts, rows[-1].id) if (rows and has_more) else None
-    return [_record_to_dict(r) for r in rows], next_cursor
 
-
-async def query_traces(
+async def lease_and_fetch_ingress(
     db: AsyncSession,
     *,
-    job_id: str | None = None,
-    type_: str | None = None,
-    type_prefix: str | None = None,
-    since: str | None = None,
-    cursor: str | None = None,
-    limit: int = 100,
-) -> tuple[list[dict], str | None]:
-    stmt = select(TraceRecord).order_by(TraceRecord.ts, TraceRecord.id).limit(limit + 1)
-    stmt = _apply_filters(stmt, TraceRecord, job_id=job_id, type_=type_, type_prefix=type_prefix, since=since)
-    stmt = _apply_cursor(stmt, TraceRecord, cursor)
+    worker_id: str,
+    batch_size: int = 50,
+    lease_seconds: int = 30,
+) -> list[IngressRecord]:
+    """Claim a batch of pending ingress items. Returns leased rows."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    deadline = now + datetime.timedelta(seconds=lease_seconds)
+
+    stmt = (
+        select(IngressRecord)
+        .where(IngressRecord.status == "accepted")
+        .where(IngressRecord.next_attempt_at <= now)
+        .where(
+            (IngressRecord.lease_until == None)  # noqa: E711
+            | (IngressRecord.lease_until <= now)
+        )
+        .order_by(IngressRecord.next_attempt_at)
+        .limit(batch_size)
+        .with_for_update(skip_locked=True)
+    )
     result = await db.execute(stmt)
     rows = list(result.scalars())
+    for row in rows:
+        row.lease_owner = worker_id
+        row.lease_until = deadline
+        row.attempts = (row.attempts or 0) + 1
+    if rows:
+        await db.flush()
+    return rows
 
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    next_cursor = _encode_cursor(rows[-1].ts, rows[-1].id) if (rows and has_more) else None
-    return [_record_to_dict(r) for r in rows], next_cursor
+
+async def promote_ingress_item(
+    db: AsyncSession,
+    ingress: IngressRecord,
+) -> str:
+    """Commit one ingress row → events + detail. Returns event id."""
+    event_id, _ = await append_event(
+        db,
+        source_id=ingress.source_id,
+        type_=ingress.type,
+        data=ingress.data,
+    )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ingress.status = "committed"
+    ingress.committed_at = now
+    ingress.lease_owner = None
+    ingress.lease_until = None
+    return event_id
 
 
-async def count_records(db: AsyncSession) -> dict[str, int]:
-    ec = (await db.execute(select(func.count()).select_from(EventRecord))).scalar_one()
-    tc = (await db.execute(select(func.count()).select_from(TraceRecord))).scalar_one()
-    return {"event_count": ec, "trace_count": tc}
+async def fail_ingress_item(
+    db: AsyncSession,
+    ingress: IngressRecord,
+    error: str,
+    retry_delay_seconds: int = 60,
+) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ingress.status = "failed" if (ingress.attempts or 0) >= 5 else "accepted"
+    ingress.last_error = error[:2048]
+    ingress.next_attempt_at = now + datetime.timedelta(seconds=retry_delay_seconds)
+    ingress.lease_owner = None
+    ingress.lease_until = None

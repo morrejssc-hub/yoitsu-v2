@@ -1,0 +1,27 @@
+[Unit]
+Description=Yoitsu v2 Trenni (Scheduler + Container API)
+After=yoitsu-v2-pasloe.service network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=yoitsu-v2-trenni
+Image=localhost/yoitsu-v2-trenni:dev
+Pull=never
+
+# Trenni needs access to the Podman socket to manage Job pods
+Volume=%t/podman/podman.sock:/run/podman/podman.sock
+
+# Container API port for Coordinator containers to call
+PublishPort=9090:9090
+
+EnvironmentFile=%h/.config/containers/systemd/yoitsu-v2/trenni.env
+
+LogDriver=journald
+Network=host
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

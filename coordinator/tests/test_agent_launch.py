@@ -26,18 +26,15 @@ def test_build_agent_launch_uses_pod_scoped_volumes_and_runner_command() -> None
         "yoitsu-abcd-target-vol:/volumes/target:rw",
         "yoitsu-abcd-comms-vol:/volumes/comms:rw",
     ]
-    assert command[:10] == [
-        "python",
-        "-m",
-        "runner",
+    assert command[:6] == [
         "--bundle",
         "/volumes/bundle",
         "--role",
         "worker",
         "--goal",
         "ship fix",
-        "--job-id",
     ]
+    assert "--job-id" in command
     assert "--target" in command
     assert "--comms-socket" in command
     assert "--job-timeout" in command

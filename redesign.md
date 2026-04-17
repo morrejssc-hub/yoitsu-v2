@@ -932,34 +932,36 @@ Task 执行 → 产出 Events → Coordinator post-success 阶段跑 analyzer �
 
 ### Phase 0: 单 Job 执行（Podman 起步）
 
+> 实现状态快照（2026-04-17）：本阶段大部分基础能力已具备，但部分条目已被 Phase 1+ 架构替代（如 Runner 直接 clone/push 远端）。
+
 **目标**：一个 Job 能从头到尾跑完，产出统一的 Event 流（主表 + 领域 detail）。不含 Scheduler、不含 Pod 编排——**但所有服务已经容器化，通过 Podman quadlet 部署**；Runner 本身也是容器镜像，不作为宿主进程运行。后期迁 k8s 时这套编排语义可直接平移。
 
 **功能清单**：
-- [ ] Pasloe v2（沿用 v1 领域表模型）
-  - [ ] `events` + `sources` + `ingress_events` + `outbox_events` 主表
-  - [ ] `detail_llm` / `detail_tools` / `detail_jobs` / `detail_tasks` detail 表
-  - [ ] 按 `event.type` 第二段路由到 detail 表的入库 pipeline
-  - [ ] PostgreSQL 后端（dev 可退化 SQLite）
-  - [ ] HTTP API (FastAPI)：`POST /events`、`GET /events`、`GET /<domain>` 领域过滤
+- [x] Pasloe v2（沿用 v1 领域表模型）
+  - [x] `events` + `sources` + `ingress_events` + `outbox_events` 主表
+  - [x] `detail_llm` / `detail_tools` / `detail_jobs` / `detail_tasks` detail 表
+  - [x] 按 `event.type` 第二段路由到 detail 表的入库 pipeline
+  - [x] PostgreSQL 后端（dev 可退化 SQLite）
+  - [x] HTTP API (FastAPI)：`POST /events`、`GET /events`、`GET /<domain>` 领域过滤
   - [ ] Alembic 迁移
-- [ ] Runner 容器（Agent 前身，独立镜像）
-  - [ ] 4 阶段流水线（单一路径，无双轨）
+- [x] Runner 容器（Agent 前身，独立镜像）
+  - [x] 4 阶段流水线（单一路径，无双轨）
   - [ ] 启动时 `git clone <BUNDLE_URL>` + `git clone <TARGET_URL>` 到容器内 workspace
   - [ ] Finalize 时 `git push` 回 target / bundle 远端
-  - [ ] LLM 调用层：OpenAI 兼容接口
-  - [ ] Tool 框架：`@tool` 装饰器 + schema 生成 + dispatch
-  - [ ] 内置工具：`bash`、`spawn`（emit `agent.job.spawn_request`，但 Phase 0 无人消费）
-  - [ ] Git 操作：pygit2
-  - [ ] Event emit → Pasloe（含 `agent.llm.*` / `agent.tool.*` / `agent.stage.transition` / `agent.job.*`）
-  - [ ] Job wall-clock 超时（默认 8h，CLI/env 可覆盖）
-- [ ] Bundle 加载
+  - [x] LLM 调用层：OpenAI 兼容接口
+  - [x] Tool 框架：`@tool` 装饰器 + schema 生成 + dispatch
+  - [x] 内置工具：`bash`、`spawn`（emit `agent.job.spawn_request`，但 Phase 0 无人消费）
+  - [x] Git 操作：pygit2
+  - [x] Event emit → Pasloe（含 `agent.llm.*` / `agent.tool.*` / `agent.stage.transition` / `agent.job.*`）
+  - [x] Job wall-clock 超时（默认 8h，CLI/env 可覆盖）
+- [x] Bundle 加载
   - [ ] 只接受远程 git URL（HTTPS/SSH），容器内 clone；不接受本地路径挂入
-  - [ ] 读取 `roles/` `prompts/`，可选 `tools/` `contexts/`
-  - [ ] Role 解析 → `JobSpec`（`system_prompt`、`tools`、`context_sections`、`preparation_fn`、`finalization_fn`）
-- [ ] Contracts v2
-  - [ ] Event 类型定义（Pydantic models）：`agent.job.started|completed|failed`，带 `bundle_sha` 字段
+  - [x] 读取 `roles/` `prompts/`，可选 `tools/` `contexts/`
+  - [x] Role 解析 → `JobSpec`（`system_prompt`、`tools`、`context_sections`、`preparation_fn`、`finalization_fn`）
+- [x] Contracts v2
+  - [x] Event 类型定义（Pydantic models）：`agent.job.started|completed|failed`，带 `bundle_sha` 字段
 - [ ] 部署
-  - [ ] Podman quadlet：pasloe + postgres pod，开机自启
+  - [x] Podman quadlet：pasloe + postgres pod，开机自启
   - [ ] Runner 镜像通过 `podman run`（Phase 0 无 Scheduler；后期由 Trenni 拉起）
 
 **冒烟测试**：
@@ -987,38 +989,40 @@ Task 执行 → 产出 Events → Coordinator post-success 阶段跑 analyzer �
 
 ### Phase 1: 多 Job 编排 + Pod
 
+> 实现状态快照（2026-04-17）：主链路已基本跑通（Trenni + Coordinator + Agent + volumes + CLI）。
+
 **目标**：Scheduler 管理 Job 生命周期，Pod 模型完整运行（Coordinator + Agent + 共享 volumes）。简单的 spawn 链路可运行。
 
 **功能清单**：
-- [ ] Trenni v2 调度引擎
-  - [ ] 事件消费循环 (poll Pasloe)
-  - [ ] 创建 Task (pending) + 创建 root Job (从 trigger 事件)
-  - [ ] spawn 请求处理：创建子 Job / 子 Task
-  - [ ] Job 终态检测 → 更新 Task 状态
-  - [ ] Crash recovery：从 Event Store replay 重建状态
-- [ ] Trenni 容器原语 API（统一前缀 /pods/{pod_id}/containers，详见 §6.4）
-  - [ ] POST   /pods/{pod_id}/containers          # start
-  - [ ] DELETE /pods/{pod_id}/containers/{cid}    # stop
-  - [ ] GET    /pods/{pod_id}/containers/{cid}    # status
-- [ ] Pod 编排
-  - [ ] Podman pod 创建 / 等待 / 销毁
-  - [ ] Named volumes 生命周期
-- [ ] Coordinator 容器
-  - [ ] 通用镜像 (git + Python runtime)
-  - [ ] git clone bundle/target → volumes
-  - [ ] 加载 capabilities/ setup/finalize fn
-  - [ ] 通过 Trenni API 启动 Agent 容器
-  - [ ] Coordinator ↔ Agent unix socket 通信
-  - [ ] git push + emit job 事件
-- [ ] Agent 容器
-  - [ ] 从 volumes 加载 bundle 代码
-  - [ ] 4 阶段执行
-  - [ ] git commit (不 push)
-- [ ] Bundle 解析
-  - [ ] 读取 bundle.yaml
-- [ ] CLI
-  - [ ] submit trigger（提交任务）
-  - [ ] status（查看 Task/Job 状态）
+- [x] Trenni v2 调度引擎
+  - [x] 事件消费循环 (poll Pasloe)
+  - [x] 创建 Task (pending) + 创建 root Job (从 trigger 事件)
+  - [x] spawn 请求处理：创建子 Job / 子 Task
+  - [x] Job 终态检测 → 更新 Task 状态
+  - [x] Crash recovery：从 Event Store replay 重建状态
+- [x] Trenni 容器原语 API（统一前缀 /pods/{pod_id}/containers，详见 §6.4）
+  - [x] POST   /pods/{pod_id}/containers          # start
+  - [x] DELETE /pods/{pod_id}/containers/{cid}    # stop
+  - [x] GET    /pods/{pod_id}/containers/{cid}    # status
+- [x] Pod 编排
+  - [x] Podman pod 创建 / 等待 / 销毁
+  - [x] Named volumes 生命周期
+- [x] Coordinator 容器
+  - [x] 通用镜像 (git + Python runtime)
+  - [x] git clone bundle/target → volumes
+  - [x] 加载 capabilities/ setup/finalize fn
+  - [x] 通过 Trenni API 启动 Agent 容器
+  - [x] Coordinator ↔ Agent unix socket 通信
+  - [x] git push + emit job 事件
+- [x] Agent 容器
+  - [x] 从 volumes 加载 bundle 代码
+  - [x] 4 阶段执行
+  - [x] git commit (不 push)
+- [x] Bundle 解析
+  - [x] 读取 bundle.yaml
+- [x] CLI
+  - [x] submit trigger（提交任务）
+  - [x] status（查看 Task/Job 状态）
 
 **冒烟测试**：
 ```
@@ -1035,35 +1039,39 @@ Crash recovery:
   Trenni 强制重启 → 从 Event Store 恢复 → 状态一致
 ```
 
-**不含**：sidecar、S3、observation、演化闭环
+**不含**：sidecar、S3、observation、演化闭环（均在 Phase 2）
 
 ---
 
 ### Phase 2: Sidecar + S3 + 演化闭环
 
+> 实现状态快照（2026-04-17）：S3、observation、post-completion crash 兜底、observation 累积触发、sidecar capability 框架、optimizer→implementer 演化链路均已落地。Phase 2 完成。
+
 **目标**：带 sidecar 的完整 Pod（Factorio server 在 Pod 内），S3 大文件管理，Observation 自动分析并触发演化。自动跑通采矿机优化链路。
 
 **功能清单**：
-- [ ] Sidecar 支持
-  - [ ] Coordinator 通过 Trenni API 启动 sidecar 容器
-  - [ ] 等待 sidecar ready
-  - [ ] Finalize 阶段停止 sidecar
-- [ ] S3 集成
-  - [ ] Coordinator setup: 读 artifacts.yaml → S3 download → volumes
-  - [ ] Coordinator finalize: 检测 artifacts.yaml 变更 → S3 upload → git push
-- [ ] Observation post-success 阶段（Coordinator 内）
-  - [ ] Coordinator emit runtime.job.completed 之后进入软阶段
-  - [ ] 加载 bundle observations/，按 `(job_id, analyzer_name)` 幂等键去重
-  - [ ] 查 Pasloe events + 领域 detail（按本 job_id），跑 analyzer
-  - [ ] Emit observation.*；analyzer 失败 → emit observation.analyzer_failed
-  - [ ] 阶段超时（30s）→ emit observation.stage_timeout
-- [ ] Trenni 兜底新分支：发现 Pod 异常退出但已有 runtime.job.completed → 仅记 supervisor.coordinator_post_completion_crash，不改终态
-- [ ] 累积触发
-  - [ ] N 条 observation 累积后自动创建 Review Task (optimizer)
-  - [ ] Optimizer → Implementer 链路
-- [ ] Bundle 演化
-  - [ ] Implementer Job 修改 Bundle 代码，git commit
-  - [ ] Coordinator push → 下次 Job 自动使用新代码
+- [x] Sidecar 支持
+  - [x] Coordinator 通过 Trenni API 启动 sidecar 容器（由 capability.setup() 调用）
+  - [x] 等待 sidecar ready（capability.setup() 同步阻塞，内部可 poll）
+  - [x] Finalize 阶段停止 sidecar（capability.finalize() 调用 Trenni DELETE）
+  - [x] smoke-bundle/capabilities/ping_sidecar.py 覆盖完整生命周期
+  - [x] factorio-bundle/capabilities/factorio_server.py — Factorio headless sidecar，RCON 就绪后返回
+- [x] S3 集成
+  - [x] Coordinator setup: 读 artifacts.yaml → S3 download → volumes
+  - [x] Coordinator finalize: 检测 artifacts.yaml 变更 → S3 upload → git push
+- [x] Observation post-success 阶段（Coordinator 内）
+  - [x] Coordinator emit runtime.job.completed 之后进入软阶段
+  - [x] 加载 bundle observations/，按 `(job_id, analyzer_name)` 幂等键去重
+  - [x] 查 Pasloe events + 领域 detail（按本 job_id），跑 analyzer
+  - [x] Emit observation.*；analyzer 失败 → emit observation.analyzer_failed
+  - [x] 阶段超时（有超时保护）→ emit observation.stage_timeout
+- [x] Trenni 兜底新分支：发现 Pod 异常退出但已有 runtime.job.completed → 仅记 supervisor.coordinator_post_completion_crash，不改终态
+- [x] 累积触发
+  - [x] N 条 observation 累积后自动创建 Review Task (optimizer)
+  - [x] Optimizer → Implementer 链路（optimizer 调用 spawn() 传递 PROPOSAL）
+- [x] Bundle 演化
+  - [x] Implementer Job 修改 Bundle 代码，git commit
+  - [x] Coordinator push → 下次 Job 自动使用新代码
 
 **冒烟测试（端到端演化闭环）**：
 ```
@@ -1075,6 +1083,24 @@ Crash recovery:
   → 再次提交同类任务 → 使用新代码
   → git log 可见演化历史
   → git diff HEAD~N..HEAD 可见改善
+```
+
+**factorio-bundle 结构**（已实现，待端到端运行）：
+```
+factorio-bundle/
+  bundle.yaml                         # factorio_server capability + envelope
+  capabilities/factorio_server.py     # 启动 factoriotools/factorio:stable，等待 RCON
+  tools/factorio_rcon.py              # RCON 工具（内置 Source RCON 协议客户端）
+  roles/{worker,optimizer,implementer}.py
+  prompts/{worker,optimizer,implementer}.md
+  observations/{tool_repetition,goal_outcome}.py
+```
+
+运行冒烟测试（需要完整 stack：Trenni + Pasloe + Coordinator）：
+```bash
+uv run runner --bundle ./factorio-bundle \
+  --goal "查询当前游戏时间并打印 5 个离玩家最近的资源点坐标" \
+  --role worker
 ```
 
 ---

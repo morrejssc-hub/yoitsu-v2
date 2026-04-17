@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pasloe.database import get_session
-from pasloe.store import (
-    append_event,
-    append_trace,
-    count_records,
-    query_events,
-    query_traces,
-)
+from pasloe.store import append_event, query_events, upsert_source
 
 router = APIRouter()
 
@@ -26,11 +21,15 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 # Request / Response schemas
 # ---------------------------------------------------------------------------
 
+class RegisterSourceRequest(BaseModel):
+    source_id: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class AppendRequest(BaseModel):
     source_id: str
     type: str
-    job_id: str = ""
-    data: dict[str, Any] = {}
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 class AppendResponse(BaseModel):
@@ -44,6 +43,17 @@ class QueryResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+
+@router.post("/sources", status_code=201)
+async def post_source(body: RegisterSourceRequest, db: SessionDep) -> dict[str, str]:
+    await upsert_source(db, source_id=body.source_id, metadata=body.metadata)
+    await db.commit()
+    return {"source_id": body.source_id}
+
+
+# ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
 
@@ -53,7 +63,6 @@ async def post_event(body: AppendRequest, db: SessionDep):
         db,
         source_id=body.source_id,
         type_=body.type,
-        job_id=body.job_id or None,
         data=body.data,
     )
     await db.commit()
@@ -63,57 +72,24 @@ async def post_event(body: AppendRequest, db: SessionDep):
 @router.get("/events", response_model=QueryResponse)
 async def get_events(
     db: SessionDep,
-    job_id: str | None = Query(None),
     type: str | None = Query(None),
     type_prefix: str | None = Query(None),
-    since: str | None = Query(None),
+    job_id: str | None = Query(None),
+    since: datetime.datetime | None = Query(None),
     cursor: str | None = Query(None),
     limit: int = Query(100, ge=1, le=1000),
 ):
+    if cursor is not None:
+        try:
+            from pasloe.store import _decode_cursor
+            _decode_cursor(cursor)
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=422, detail="Invalid cursor format")
     items, next_cursor = await query_events(
         db,
-        job_id=job_id,
         type_=type,
         type_prefix=type_prefix,
-        since=since,
-        cursor=cursor,
-        limit=limit,
-    )
-    return QueryResponse(items=items, cursor=next_cursor)
-
-
-# ---------------------------------------------------------------------------
-# Traces
-# ---------------------------------------------------------------------------
-
-@router.post("/traces", response_model=AppendResponse, status_code=201)
-async def post_trace(body: AppendRequest, db: SessionDep):
-    id_, ts = await append_trace(
-        db,
-        source_id=body.source_id,
-        type_=body.type,
-        job_id=body.job_id,
-        data=body.data,
-    )
-    await db.commit()
-    return AppendResponse(id=id_, ts=ts.isoformat())
-
-
-@router.get("/traces", response_model=QueryResponse)
-async def get_traces(
-    db: SessionDep,
-    job_id: str | None = Query(None),
-    type: str | None = Query(None),
-    type_prefix: str | None = Query(None),
-    since: str | None = Query(None),
-    cursor: str | None = Query(None),
-    limit: int = Query(100, ge=1, le=1000),
-):
-    items, next_cursor = await query_traces(
-        db,
         job_id=job_id,
-        type_=type,
-        type_prefix=type_prefix,
         since=since,
         cursor=cursor,
         limit=limit,
@@ -126,6 +102,5 @@ async def get_traces(
 # ---------------------------------------------------------------------------
 
 @router.get("/health")
-async def health(db: SessionDep):
-    counts = await count_records(db)
-    return {"status": "ok", **counts}
+async def health() -> dict[str, str]:
+    return {"status": "ok"}

@@ -9,7 +9,10 @@ Lifecycle:
 
 from __future__ import annotations
 
+import importlib.util
+import multiprocessing
 import os
+import queue
 import socket
 import sys
 import traceback
@@ -67,7 +70,11 @@ class CoordinatorConfig(BaseSettings):
 
 
 def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
-    """Build Agent container volume mounts and command arguments."""
+    """Build Agent container volume mounts and command arguments.
+
+    The runner image uses `ENTRYPOINT ["runner"]`, so the command here must
+    contain only CLI flags, not an extra executable prefix.
+    """
     comms_socket = str(Path(cfg.comms_volume) / "agent.sock")
     volumes = [
         f"{cfg.pod_id}-bundle-vol:{cfg.bundle_volume}:ro",
@@ -75,9 +82,6 @@ def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
         f"{cfg.pod_id}-comms-vol:{cfg.comms_volume}:rw",
     ]
     command = [
-        "python",
-        "-m",
-        "runner",
         "--bundle",
         cfg.bundle_volume,
         "--role",
@@ -118,6 +122,110 @@ def _resolve_pod_id(cfg: CoordinatorConfig) -> str:
     if hostname.endswith("-coordinator") and len(hostname) > len("-coordinator"):
         return hostname[: -len("-coordinator")]
     return ""
+
+
+class AnalyzerExecutionError(RuntimeError):
+    """Analyzer subprocess failed while loading or running analyze()."""
+
+    def __init__(self, error: str, traceback_text: str = "") -> None:
+        super().__init__(error)
+        self.traceback_text = traceback_text
+
+
+def _load_module_from_path(module_key: str, module_path: Path):
+    spec = importlib.util.spec_from_file_location(module_key, str(module_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_key] = module
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+def _analyzer_worker(
+    analyzer_path: str,
+    job_id: str,
+    events: list[dict],
+    result_queue,
+) -> None:
+    try:
+        analyzer_file = Path(analyzer_path)
+        module = _load_module_from_path(
+            f"_obs_worker_{os.getpid()}_{analyzer_file.stem}",
+            analyzer_file,
+        )
+        if not hasattr(module, "analyze"):
+            result_queue.put({"status": "missing"})
+            return
+        result_queue.put(
+            {
+                "status": "ok",
+                "result": module.analyze(events=events, job_id=job_id),
+            }
+        )
+    except Exception as exc:
+        result_queue.put(
+            {
+                "status": "error",
+                "error": str(exc),
+                "traceback": traceback.format_exc()[:2000],
+            }
+        )
+
+
+def _run_analyzer_with_timeout(
+    analyzer_file: Path,
+    *,
+    job_id: str,
+    events: list[dict],
+    timeout_seconds: float,
+):
+    """Run a bundle analyzer in a child process and enforce a hard timeout."""
+    start_method = "fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn"
+    ctx = multiprocessing.get_context(start_method)
+    result_queue = ctx.Queue()
+    proc = ctx.Process(
+        target=_analyzer_worker,
+        args=(str(analyzer_file), job_id, events, result_queue),
+        daemon=True,
+    )
+
+    proc.start()
+    try:
+        proc.join(timeout_seconds)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(5.0)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(1.0)
+            raise TimeoutError(
+                f"Analyzer {analyzer_file.stem!r} timed out after {timeout_seconds:.1f}s"
+            )
+
+        try:
+            payload = result_queue.get(timeout=1.0)
+        except queue.Empty:
+            if proc.exitcode == 0:
+                return None
+            raise RuntimeError(
+                f"Analyzer {analyzer_file.stem!r} exited with code {proc.exitcode}"
+            ) from None
+    finally:
+        result_queue.close()
+        result_queue.join_thread()
+
+    status = payload.get("status")
+    if status == "ok":
+        return payload.get("result")
+    if status == "missing":
+        raise AttributeError(f"Analyzer {analyzer_file.stem!r} has no analyze()")
+    if status == "error":
+        raise AnalyzerExecutionError(
+            payload.get("error", "Analyzer failed"),
+            payload.get("traceback", ""),
+        )
+    raise RuntimeError(f"Analyzer {analyzer_file.stem!r} returned invalid status {status!r}")
 
 
 def main() -> None:
@@ -345,11 +453,6 @@ def _run_post_success(
     observation.<analyzer_name> events. Failures here are soft — they do not
     change the Job's terminal state.
     """
-    import concurrent.futures
-    import importlib.util
-    import sys as _sys
-    import traceback as _tb
-
     from yoitsu_contracts.client import PasloeClient
     from yoitsu_contracts.events import EventTypes
 
@@ -419,28 +522,14 @@ def _run_post_success(
 
         logger.info(f"[{cfg.job_id}] Running analyzer: {analyzer_name}")
         try:
-            module_key = f"_obs_{cfg.job_id[:8]}_{analyzer_name}"
-            spec = importlib.util.spec_from_file_location(module_key, str(analyzer_file))
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Cannot load {analyzer_file}")
-            module = importlib.util.module_from_spec(spec)
-            _sys.modules[module_key] = module
-            spec.loader.exec_module(module)  # type: ignore[union-attr]
-
-            if not hasattr(module, "analyze"):
-                logger.warning(f"[{cfg.job_id}] Analyzer {analyzer_name!r} has no analyze()")
-                continue
-
             remaining = stage_deadline - _time.monotonic()
             timeout = min(ANALYZER_TIMEOUT, max(1.0, remaining))
-
-            # Use explicit pool + shutdown(wait=False) to avoid blocking on timed-out workers
-            pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-            try:
-                future = pool.submit(module.analyze, events=events, job_id=cfg.job_id)
-                result = future.result(timeout=timeout)
-            finally:
-                pool.shutdown(wait=False)
+            result = _run_analyzer_with_timeout(
+                analyzer_file,
+                job_id=cfg.job_id,
+                events=events,
+                timeout_seconds=timeout,
+            )
 
             if result is None:
                 logger.debug(f"[{cfg.job_id}] Analyzer {analyzer_name!r} returned None")
@@ -459,15 +548,21 @@ def _run_post_success(
             })
             logger.info(f"[{cfg.job_id}] Analyzer {analyzer_name!r} emitted observation")
 
-        except concurrent.futures.TimeoutError:
+        except TimeoutError:
             logger.warning(f"[{cfg.job_id}] Analyzer {analyzer_name!r} timed out")
             emitter.emit(EventTypes.OBSERVATION_ANALYZER_FAILED, {
                 "job_id": cfg.job_id,
                 "analyzer_name": analyzer_name,
                 "error": "timeout",
             })
+        except AttributeError as exc:
+            logger.warning(f"[{cfg.job_id}] {exc}")
         except Exception as exc:
-            tb = _tb.format_exc()
+            tb = (
+                exc.traceback_text
+                if isinstance(exc, AnalyzerExecutionError)
+                else traceback.format_exc()
+            )
             logger.error(f"[{cfg.job_id}] Analyzer {analyzer_name!r} failed: {exc}")
             emitter.emit(EventTypes.OBSERVATION_ANALYZER_FAILED, {
                 "job_id": cfg.job_id,

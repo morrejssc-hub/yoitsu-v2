@@ -1,0 +1,57 @@
+"""Trenni entry point: starts the Container API server + supervisor event loop."""
+
+from __future__ import annotations
+
+import sys
+import threading
+
+import uvicorn
+from loguru import logger
+
+from trenni.container_api import app, init as init_container_api
+from trenni.pod_manager import PodManager
+from trenni.settings import TrenniSettings
+from trenni.supervisor import Supervisor
+
+
+def _runtime_api_url(settings: TrenniSettings) -> str:
+    """Return the API base URL containers inside the pod should use."""
+    host = settings.api_host
+    if host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1"
+    return f"http://{host}:{settings.api_port}"
+
+
+def main() -> None:
+    logger.remove()
+    logger.add(sys.stderr, level="INFO", format="<level>{level:<8}</level> {message}")
+
+    settings = TrenniSettings()
+
+    pod_manager = PodManager(
+        pasloe_url=settings.pasloe_url,
+        trenni_url=_runtime_api_url(settings),
+        coordinator_image=settings.coordinator_image,
+        agent_image=settings.agent_image,
+    )
+
+    supervisor = Supervisor(settings, pod_manager)
+
+    # Wire the container API to the live state and pod manager
+    init_container_api(pod_manager, supervisor.state)
+
+    # Run supervisor in a background thread
+    t = threading.Thread(target=supervisor.run, daemon=True, name="supervisor")
+    t.start()
+
+    logger.info(f"Trenni Container API listening on {settings.api_host}:{settings.api_port}")
+    uvicorn.run(
+        app,
+        host=settings.api_host,
+        port=settings.api_port,
+        log_level="warning",
+    )
+
+
+if __name__ == "__main__":
+    main()

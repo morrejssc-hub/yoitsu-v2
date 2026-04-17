@@ -9,6 +9,7 @@ Stages:
 
 from __future__ import annotations
 
+import signal
 import tempfile
 import traceback
 import uuid
@@ -22,6 +23,7 @@ from runner.context import load_role, resolve_system_prompt, run_context_provide
 from runner.emit import TraceEmitter
 from runner.git_ops import commit_all_changes, ensure_identity, read_bundle_sha
 from runner.llm import IterationLimitReached, LLMClient
+from runner.socket_client import notify_coordinator
 from runner.tools import ToolDispatcher, build_dispatcher
 
 # The prompt sent when the LLM produces a response with no tool calls,
@@ -33,6 +35,24 @@ _IDLE_PROMPT = (
 )
 
 
+class JobTimeoutExceeded(Exception):
+    pass
+
+
+def _install_timeout(seconds: int, job_id: str) -> None:
+    """Install a SIGALRM handler that raises JobTimeoutExceeded after `seconds`."""
+    def _handler(signum: int, frame: object) -> None:
+        raise JobTimeoutExceeded(
+            f"Job wall-clock timeout exceeded ({seconds}s)"
+        )
+    signal.signal(signal.SIGALRM, _handler)
+    signal.alarm(seconds)
+
+
+def _cancel_timeout() -> None:
+    signal.alarm(0)
+
+
 def run_pipeline(config: RunnerConfig) -> None:
     """Execute a single Job from start to finish."""
     job_id = config.job_id or f"job-{uuid.uuid4().hex[:12]}"
@@ -41,7 +61,15 @@ def run_pipeline(config: RunnerConfig) -> None:
     bundle_path = Path(config.bundle_path).resolve()
 
     workspace_was_temp = False
-    workspace: str = config.workspace_path
+    # Workspace resolution order: explicit > target_path volume > tempdir
+    workspace: str = config.workspace_path or config.target_path
+
+    # Install wall-clock timeout (SIGALRM; Unix only)
+    if config.job_timeout_seconds > 0:
+        try:
+            _install_timeout(config.job_timeout_seconds, job_id)
+        except (OSError, AttributeError):
+            logger.warning(f"[{job_id}] Could not install SIGALRM timeout (not Unix?)")
 
     try:
         # ----------------------------------------------------------------
@@ -126,24 +154,70 @@ def run_pipeline(config: RunnerConfig) -> None:
 
         git_ref = _try_git_commit(workspace, config, job_id)
 
+        # Check hallucination gate: require_commit enforced here
+        if spec.require_commit and not git_ref:
+            raise RuntimeError(
+                f"Role '{config.role}' requires a git commit (require_commit=True) but none was produced"
+            )
+
+        summary = result.get("summary", "")
         emitter.emit_event("agent.job.completed", job_id=job_id, data={
-            "summary": result.get("summary", ""),
+            "job_id": job_id,
+            "task_id": config.task_id,
+            "summary": summary,
             "status": result.get("status", "complete"),
             "git_ref": git_ref or "",
+            "bundle_sha": read_bundle_sha(bundle_path),
         })
+
+        _cancel_timeout()
+        notify_coordinator(
+            config.comms_socket,
+            job_id=job_id,
+            success=True,
+            git_ref=git_ref or "",
+            summary=summary,
+        )
 
         logger.success(
             f"[{job_id}] Job completed. status={result.get('status')} git_ref={git_ref}"
         )
 
+    except JobTimeoutExceeded as exc:
+        tb = traceback.format_exc()
+        logger.error(f"[{job_id}] Job timed out: {exc}")
+        emitter.emit_event("agent.job.failed", job_id=job_id, data={
+            "job_id": job_id,
+            "task_id": config.task_id,
+            "error": str(exc),
+            "traceback": tb,
+            "code": "JobTimeoutExceeded",
+        })
+        notify_coordinator(
+            config.comms_socket,
+            job_id=job_id,
+            success=False,
+            error=str(exc),
+        )
+        raise
+
     except Exception as exc:
         tb = traceback.format_exc()
         logger.error(f"[{job_id}] Job failed: {exc}")
         emitter.emit_event("agent.job.failed", job_id=job_id, data={
+            "job_id": job_id,
+            "task_id": config.task_id,
             "error": str(exc),
             "traceback": tb,
             "code": type(exc).__name__,
         })
+        _cancel_timeout()
+        notify_coordinator(
+            config.comms_socket,
+            job_id=job_id,
+            success=False,
+            error=str(exc),
+        )
         raise
     finally:
         emitter.close()
@@ -224,7 +298,7 @@ def _run_agent_loop(
 # ---------------------------------------------------------------------------
 
 def _emit_stage(emitter: TraceEmitter, job_id: str, from_: str, to: str) -> None:
-    emitter.emit_trace("stage.transition", job_id=job_id, data={
+    emitter.emit_event("agent.stage.transition", job_id=job_id, data={
         "from_stage": from_,
         "to_stage": to,
     })

@@ -11,3 +11,11 @@ wheels/
 
 # Secrets
 .env
+
+# Standalone nested bundle repo
+factorio-bundle/
+factorio-bundle.backup-*/
+smoke-bundle/
+
+# Local assistant metadata
+.claude/

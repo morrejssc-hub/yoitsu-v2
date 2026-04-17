@@ -1,132 +1,152 @@
-"""Event and Trace type definitions for yoitsu-v2.
+"""Event type constants and typed payloads for yoitsu-v2.
 
-Events: low-frequency lifecycle records, permanently retained.
-Traces: high-frequency detail records, may be TTL'd.
+All events follow the <layer>.<domain>.<state> naming convention and are
+stored in Pasloe's events table with domain-specific detail_* tables.
 """
 
 from __future__ import annotations
 
-import datetime
-from typing import ClassVar
+from typing import Any
 
-from pydantic import BaseModel, Field
-
-
-def _utcnow() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+from pydantic import BaseModel
 
 
 # ---------------------------------------------------------------------------
-# Base types
+# Event type string constants
 # ---------------------------------------------------------------------------
 
-class BaseEvent(BaseModel):
-    """Base for all lifecycle events written to the events table."""
+class EventTypes:
+    # Trigger layer
+    TRIGGER_MANUAL_RECEIVED = "trigger.manual.received"
+    TRIGGER_EXTERNAL_RECEIVED = "trigger.external.received"
 
-    event_type: ClassVar[str]
-    job_id: str = ""
-    ts: datetime.datetime = Field(default_factory=_utcnow)
+    # Supervisor layer (Trenni, Pod lifecycle)
+    SUPERVISOR_JOB_LAUNCHED = "supervisor.job.launched"
+    SUPERVISOR_JOB_FAILED = "supervisor.job.failed"
+    SUPERVISOR_COORDINATOR_POST_COMPLETION_CRASH = "supervisor.coordinator_post_completion_crash"
 
-    model_config = {"extra": "forbid"}
+    # Agent layer (Runner/Agent container)
+    AGENT_JOB_STARTED = "agent.job.started"
+    AGENT_JOB_COMPLETED = "agent.job.completed"
+    AGENT_JOB_FAILED = "agent.job.failed"
+    AGENT_JOB_SPAWN_REQUEST = "agent.job.spawn_request"
+    AGENT_LLM_REQUEST = "agent.llm.request"
+    AGENT_LLM_RESPONSE = "agent.llm.response"
+    AGENT_TOOL_CALLED = "agent.tool.called"
+    AGENT_TOOL_RESULT = "agent.tool.result"
+    AGENT_STAGE_TRANSITION = "agent.stage.transition"
 
+    # Runtime layer (Coordinator, after finalization)
+    RUNTIME_JOB_COMPLETED = "runtime.job.completed"
+    RUNTIME_JOB_FAILED = "runtime.job.failed"
 
-class BaseTrace(BaseModel):
-    """Base for all trace records written to the traces table."""
+    # Orchestrator layer (Trenni, Task lifecycle)
+    ORCHESTRATOR_TASK_CREATED = "orchestrator.task.created"
+    ORCHESTRATOR_TASK_COMPLETED = "orchestrator.task.completed"
+    ORCHESTRATOR_TASK_FAILED = "orchestrator.task.failed"
 
-    trace_type: ClassVar[str]
-    job_id: str = ""
-    ts: datetime.datetime = Field(default_factory=_utcnow)
-
-    model_config = {"extra": "forbid"}
+    # Observation layer (Coordinator post-success phase)
+    # Format: observation.<analyzer_name> for results (Trenni counts startswith("observation."))
+    # Diagnostics follow the same prefix so they're excluded by _OBSERVATION_DIAGNOSTICS.
+    OBSERVATION_ANALYZER_FAILED = "observation.analyzer_failed"
+    OBSERVATION_STAGE_TIMEOUT = "observation.stage_timeout"
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle Events  (→ events table)
+# Typed event data payloads (used to construct validated dicts for append_event)
 # ---------------------------------------------------------------------------
 
-class JobStartedEvent(BaseEvent):
-    event_type: ClassVar[str] = "agent.job.started"
+class TriggerManualData(BaseModel):
+    goal: str
+    bundle_url: str
+    role: str = "worker"
+    task_id: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+class JobLaunchedData(BaseModel):
+    job_id: str
+    task_id: str
+    role: str
+    bundle_url: str
+    pod_id: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+class JobStartedData(BaseModel):
+    job_id: str
     bundle_path: str = ""
+    bundle_sha: str = ""
     role: str = ""
     goal: str = ""
+    workspace: str = ""
+
+    model_config = {"extra": "allow"}
 
 
-class JobCompletedEvent(BaseEvent):
-    event_type: ClassVar[str] = "agent.job.completed"
+class JobCompletedData(BaseModel):
+    job_id: str
+    task_id: str = ""
+    bundle_sha: str = ""
     summary: str = ""
-    status: str = "complete"   # "complete" | "partial"
     git_ref: str = ""
+    published_refs: list[dict[str, str]] = []
+
+    model_config = {"extra": "allow"}
 
 
-class JobFailedEvent(BaseEvent):
-    event_type: ClassVar[str] = "agent.job.failed"
-    error: str
+class JobFailedData(BaseModel):
+    job_id: str
+    task_id: str = ""
+    bundle_sha: str = ""
+    error: str = ""
     traceback: str = ""
     code: str = ""
 
-
-# ---------------------------------------------------------------------------
-# Trace Records  (→ traces table)
-# ---------------------------------------------------------------------------
-
-class LLMRequestTrace(BaseTrace):
-    trace_type: ClassVar[str] = "llm.request"
-    model: str
-    messages_count: int
-    tools_count: int
-    iteration: int
+    model_config = {"extra": "allow"}
 
 
-class LLMResponseTrace(BaseTrace):
-    trace_type: ClassVar[str] = "llm.response"
-    model: str
-    finish_reason: str
-    input_tokens: int
-    output_tokens: int
-    duration_ms: int
+class SpawnTask(BaseModel):
+    goal: str
+    role: str
+    bundle_url: str = ""
+    task_id: str = ""
+
+    model_config = {"extra": "allow"}
 
 
-class ToolCalledTrace(BaseTrace):
-    trace_type: ClassVar[str] = "tool.called"
-    tool_name: str
-    call_id: str
-    arguments_preview: str = ""   # first 256 chars of JSON
+class SpawnRequestData(BaseModel):
+    job_id: str
+    tasks: list[SpawnTask]
+
+    model_config = {"extra": "allow"}
 
 
-class ToolResultTrace(BaseTrace):
-    trace_type: ClassVar[str] = "tool.result"
-    tool_name: str
-    call_id: str
-    success: bool
-    duration_ms: int
-    output_preview: str = ""      # first 512 chars
+class TaskCreatedData(BaseModel):
+    task_id: str
+    goal: str
+    bundle: str = ""
+    trigger: str = ""
 
-
-class StageTransitionTrace(BaseTrace):
-    trace_type: ClassVar[str] = "stage.transition"
-    from_stage: str
-    to_stage: str
-
-
-class SpawnRequestTrace(BaseTrace):
-    trace_type: ClassVar[str] = "job.spawn_request"
-    tasks_json: str = ""          # JSON-serialized list of spawn tasks
+    model_config = {"extra": "allow"}
 
 
 # ---------------------------------------------------------------------------
-# Registry helpers
+# Legacy compatibility — keep old class names to avoid breaking existing runner code
 # ---------------------------------------------------------------------------
 
-EVENT_TYPES: dict[str, type[BaseEvent]] = {
-    cls.event_type: cls
-    for cls in [JobStartedEvent, JobCompletedEvent, JobFailedEvent]
-}
+class _LegacyEvent(BaseModel):
+    job_id: str = ""
+    model_config = {"extra": "allow"}
 
-TRACE_TYPES: dict[str, type[BaseTrace]] = {
-    cls.trace_type: cls
-    for cls in [
-        LLMRequestTrace, LLMResponseTrace,
-        ToolCalledTrace, ToolResultTrace,
-        StageTransitionTrace, SpawnRequestTrace,
-    ]
-}
+
+JobStartedEvent = _LegacyEvent
+JobCompletedEvent = _LegacyEvent
+JobFailedEvent = _LegacyEvent
+
+
+def event_data(model: BaseModel) -> dict[str, Any]:
+    """Convert a typed payload model to a plain dict for append_event(data=...)."""
+    return model.model_dump(exclude_none=False)

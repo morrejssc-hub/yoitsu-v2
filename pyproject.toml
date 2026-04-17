@@ -11,4 +11,6 @@ members = [
     "contracts",
     "pasloe",
     "runner",
+    "coordinator",
+    "trenni",
 ]

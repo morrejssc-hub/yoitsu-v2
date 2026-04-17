@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
-import json
 import subprocess
 import time
 from dataclasses import dataclass
@@ -79,21 +78,19 @@ _bash.__tool_schema__ = {  # type: ignore[attr-defined]
 def _spawn(tasks: list, emitter: object, job_id: str) -> ToolResult:
     """Request spawning of child jobs to accomplish sub-tasks.
 
-    In Phase 0, spawn requests are logged as traces but not executed.
+    Emits agent.job.spawn_request with a `tasks` list; Trenni's supervisor
+    consumes this to create child Jobs.
     """
-    try:
-        tasks_json = json.dumps(tasks, indent=None)
-    except Exception:
-        tasks_json = str(tasks)
+    if not isinstance(tasks, list):
+        return ToolResult(success=False, output="spawn(): tasks must be a list of {goal, role} dicts")
 
     from runner.emit import TraceEmitter
     if isinstance(emitter, TraceEmitter):
-        emitter.emit_trace("job.spawn_request", job_id=job_id, data={"tasks_json": tasks_json})
+        emitter.emit_event("agent.job.spawn_request", job_id=job_id, data={"tasks": tasks})
 
-    count = len(tasks) if isinstance(tasks, list) else 1
     return ToolResult(
         success=True,
-        output=f"Spawn request logged for {count} task(s). (Phase 0: not consumed by scheduler)",
+        output=f"Spawn request submitted for {len(tasks)} task(s).",
     )
 
 
@@ -210,7 +207,7 @@ class ToolDispatcher:
         emitter = self._emitter if isinstance(self._emitter, TraceEmitter) else None
 
         if emitter:
-            emitter.emit_trace("tool.called", job_id=job_id, data={
+            emitter.emit_event("agent.tool.called", job_id=job_id, data={
                 "tool_name": name,
                 "call_id": call_id,
                 "arguments_preview": str(args)[:256],
@@ -240,7 +237,7 @@ class ToolDispatcher:
             duration_ms = (time.monotonic_ns() - start_ns) // 1_000_000
 
         if emitter:
-            emitter.emit_trace("tool.result", job_id=job_id, data={
+            emitter.emit_event("agent.tool.result", job_id=job_id, data={
                 "tool_name": name,
                 "call_id": call_id,
                 "success": result.success,

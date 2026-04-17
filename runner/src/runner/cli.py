@@ -45,6 +45,14 @@ def build_parser(settings: RunnerSettings) -> argparse.ArgumentParser:
                         help="Git author name  [env: RUNNER_GIT_USER_NAME]")
     parser.add_argument("--git-email", default=settings.git_user_email,
                         help="Git author email  [env: RUNNER_GIT_USER_EMAIL]")
+    parser.add_argument("--target", default=settings.target_path, metavar="PATH",
+                        help="Target repo workspace directory  [env: RUNNER_TARGET_PATH]")
+    parser.add_argument("--comms-socket", default=settings.comms_socket, metavar="PATH",
+                        help="Unix socket path to notify Coordinator  [env: RUNNER_COMMS_SOCKET]")
+    parser.add_argument("--job-timeout", type=int, default=settings.job_timeout_seconds,
+                        help="Wall-clock timeout in seconds  [env: RUNNER_JOB_TIMEOUT_SECONDS]")
+    parser.add_argument("--task-id", default="", metavar="ID",
+                        help="Task ID this job belongs to")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Enable debug logging")
     return parser
@@ -64,10 +72,14 @@ def main(argv: list[str] | None = None) -> int:
 
     config = RunnerConfig(
         job_id=args.job_id or f"job-{uuid.uuid4().hex[:12]}",
+        task_id=args.task_id,
         bundle_path=args.bundle,
+        target_path=args.target,
         role=args.role,
         goal=args.goal,
         workspace_path=args.workspace,
+        comms_socket=args.comms_socket,
+        job_timeout_seconds=args.job_timeout,
         llm=LLMConfig(
             model=args.model,
             api_base=args.api_base,

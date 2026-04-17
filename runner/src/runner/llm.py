@@ -84,7 +84,7 @@ class LLMClient:
 
         # Emit llm.request trace
         if emitter:
-            emitter.emit_trace("llm.request", job_id=self._job_id, data={
+            emitter.emit_event("agent.llm.request", job_id=self._job_id, data={
                 "model": self._config.model,
                 "messages_count": len(messages),
                 "tools_count": len(oai_tools),
@@ -136,7 +136,7 @@ class LLMClient:
 
         # Emit llm.response trace
         if emitter:
-            emitter.emit_trace("llm.response", job_id=self._job_id, data={
+            emitter.emit_event("agent.llm.response", job_id=self._job_id, data={
                 "model": self._config.model,
                 "finish_reason": finish_reason,
                 "input_tokens": input_tokens,

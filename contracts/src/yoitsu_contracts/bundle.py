@@ -1,4 +1,4 @@
-"""Bundle decorators and JobSpec for yoitsu-v2.
+"""Bundle decorators, JobSpec, and BundleYaml for yoitsu-v2.
 
 These live in contracts/ (not runner/) so bundle code can import them
 without depending on the runner package — critical for Phase 1 container
@@ -9,7 +9,69 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, get_type_hints
+
+from pydantic import BaseModel, Field as PydanticField
+
+
+# ---------------------------------------------------------------------------
+# JobSpec
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# BundleYaml — parsed from bundle.yaml
+# ---------------------------------------------------------------------------
+
+class BundleEnvelope(BaseModel):
+    allowed_images: list[str] = []
+    cpu_limit: str = "2"
+    memory_limit: str = "4Gi"
+
+    model_config = {"extra": "ignore"}
+
+
+class BundleEnvironment(BaseModel):
+    capabilities: list[str] = []
+    envelope: BundleEnvelope = PydanticField(default_factory=BundleEnvelope)
+
+    model_config = {"extra": "ignore"}
+
+
+class BundleScheduling(BaseModel):
+    max_concurrent_jobs: int = 1
+
+    model_config = {"extra": "ignore"}
+
+
+class BundleObservation(BaseModel):
+    analyzers: list[str] = []
+    accumulate: int = 20
+    cooldown_minutes: int = 30
+
+    model_config = {"extra": "ignore"}
+
+
+class BundleYaml(BaseModel):
+    name: str
+    description: str = ""
+    default_role: str = "worker"
+    environment: BundleEnvironment = PydanticField(default_factory=BundleEnvironment)
+    scheduling: BundleScheduling = PydanticField(default_factory=BundleScheduling)
+    observation: BundleObservation = PydanticField(default_factory=BundleObservation)
+
+    model_config = {"extra": "ignore"}
+
+
+def load_bundle_yaml(bundle_path: Path) -> BundleYaml:
+    """Load and validate bundle.yaml from a bundle directory."""
+    import yaml  # pyyaml; deferred so bundles without yaml still work
+    yaml_path = bundle_path / "bundle.yaml"
+    if not yaml_path.exists():
+        return BundleYaml(name=bundle_path.name)
+    with open(yaml_path) as f:
+        raw = yaml.safe_load(f) or {}
+    return BundleYaml.model_validate(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -26,6 +88,7 @@ class JobSpec:
     context_sections: list of context provider names from bundle contexts/.
     preparation_fn: optional callable called before the agent loop.
     finalization_fn: optional callable called after the agent loop.
+    require_commit: if True, Finalization fails if no git commit was produced.
     """
 
     system_prompt: str
@@ -33,6 +96,7 @@ class JobSpec:
     context_sections: list[str] = field(default_factory=list)
     preparation_fn: Callable[..., None] | None = None
     finalization_fn: Callable[..., None] | None = None
+    require_commit: bool = False
 
 
 # ---------------------------------------------------------------------------
