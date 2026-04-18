@@ -39,8 +39,9 @@ def main() -> None:
     task_manager = TaskManager(settings, job_manager)
     control_plane = ControlPlane(settings, task_manager)
 
-    # Wire the container API to the live state and job manager.
-    init_container_api(job_manager, task_manager.state)
+    # Wire the container API to the ControlPlane façade. All forwarding to
+    # TaskManager (policy) and JobManager (runtime) flows through that layer.
+    init_container_api(control_plane)
 
     # Run the control plane in a background thread.
     t = threading.Thread(target=control_plane.run, daemon=True, name="control_plane")

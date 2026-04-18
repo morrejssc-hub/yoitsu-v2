@@ -51,6 +51,41 @@ class ControlPlane:
         self._tm.emit_pending_task_creations()
         self._drain()
 
+    # ------------------------------------------------------------------
+    # Container API forwarding — Coordinator requests arrive here and are
+    # funneled through TaskManager (policy) → JobManager (runtime).
+    # ------------------------------------------------------------------
+
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        return self._tm.resolve_pod_by_token(token)
+
+    def start_container_in_pod(
+        self,
+        pod_id: str,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        volumes: list[str],
+        command: list[str] | None = None,
+        ports: list[str] | None = None,
+    ) -> str:
+        return self._tm.start_container_in_pod(
+            pod_id,
+            name=name,
+            image=image,
+            env=env,
+            volumes=volumes,
+            command=command,
+            ports=ports,
+        )
+
+    def stop_container(self, pod_id: str, container_id: str) -> None:
+        self._tm.stop_container(pod_id, container_id)
+
+    def get_container_status(self, pod_id: str, container_id: str) -> dict:
+        return self._tm.get_container_status(pod_id, container_id)
+
     def run(self) -> None:
         """Main event loop. Blocks forever."""
         self.rebuild_state()

@@ -458,6 +458,61 @@ class TaskManager:
             job.status = "failed"
             job.cause = "supervisor"
 
+    # ------------------------------------------------------------------
+    # Container primitives — ControlPlane forwards Coordinator requests here.
+    # Enforces per-task/bundle policy (e.g. allowed_images) before touching
+    # the JobManager runtime.
+    # ------------------------------------------------------------------
+
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        return self._jobs.resolve_pod_by_token(token)
+
+    def start_container_in_pod(
+        self,
+        pod_id: str,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        volumes: list[str],
+        command: list[str] | None = None,
+        ports: list[str] | None = None,
+    ) -> str:
+        self._check_image_allowed(pod_id, image)
+        return self._jobs.start_container_in_pod(
+            pod_id,
+            name=name,
+            image=image,
+            env=env,
+            volumes=volumes,
+            command=command,
+            ports=ports,
+        )
+
+    def stop_container(self, pod_id: str, container_id: str) -> None:
+        self._jobs.stop_container(pod_id, container_id)
+
+    def get_container_status(self, pod_id: str, container_id: str) -> dict:
+        return self._jobs.get_container_status(pod_id, container_id)
+
+    def _check_image_allowed(self, pod_id: str, image: str) -> None:
+        """Phase 2: enforce bundle envelope.allowed_images. Phase 1: no-op."""
+        import fnmatch
+
+        job = next(
+            (j for j in self.state.jobs.values() if j.pod_id == pod_id),
+            None,
+        )
+        if job is None:
+            return
+        allowed: list[str] = []
+        if not allowed:
+            return
+        if not any(fnmatch.fnmatch(image, pattern) for pattern in allowed):
+            raise PermissionError(
+                f"Image {image!r} is not in the bundle's allowed_images list"
+            )
+
     @staticmethod
     def _stable_id(*parts: str) -> str:
         seed = "|".join(parts)

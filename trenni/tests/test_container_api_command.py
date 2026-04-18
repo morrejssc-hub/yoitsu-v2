@@ -1,12 +1,11 @@
 import asyncio
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 
 from trenni import container_api
 
 
-class _FakePodManager:
+class _FakeControlPlane:
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.tokens = {"valid-token": "pod-1"}
@@ -50,9 +49,9 @@ def _body() -> container_api.StartContainerRequest:
     )
 
 
-def test_start_container_passes_command_to_pod_manager() -> None:
-    fake = _FakePodManager()
-    container_api.init(fake, SimpleNamespace(jobs={}))
+def test_start_container_passes_command_to_control_plane() -> None:
+    fake = _FakeControlPlane()
+    container_api.init(fake)
 
     pod_id = container_api.require_pod(authorization="Bearer valid-token")
     resp = asyncio.run(container_api.start_container(_body(), pod_id=pod_id))
@@ -64,8 +63,8 @@ def test_start_container_passes_command_to_pod_manager() -> None:
 
 
 def test_require_pod_rejects_missing_token() -> None:
-    fake = _FakePodManager()
-    container_api.init(fake, SimpleNamespace(jobs={}))
+    fake = _FakeControlPlane()
+    container_api.init(fake)
 
     raised = None
     try:
@@ -77,8 +76,8 @@ def test_require_pod_rejects_missing_token() -> None:
 
 
 def test_require_pod_rejects_unknown_token() -> None:
-    fake = _FakePodManager()
-    container_api.init(fake, SimpleNamespace(jobs={}))
+    fake = _FakeControlPlane()
+    container_api.init(fake)
 
     raised = None
     try:
