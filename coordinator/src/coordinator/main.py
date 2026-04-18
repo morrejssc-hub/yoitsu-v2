@@ -3,8 +3,10 @@
 Lifecycle:
   PREPARE  → git clone bundle + target → capability setup → start Agent
   WAIT     → unix socket: wait for Agent completion signal
-  FINALIZE → capability finalize → git push → emit runtime.job.completed/failed
+  FINALIZE → capability finalize → git push → emit coordinator.job.completed/failed
   POST-SUCCESS (Phase 2) → run observation analyzers (soft phase)
+
+Stage events: coordinator.stage.entered/completed/failed emitted per phase.
 """
 
 from __future__ import annotations
@@ -471,7 +473,7 @@ def _stage_finalize(
     git_push(bundle_path, cfg.bundle_repo, branch="main")
 
     if result.success:
-        emitter.emit("runtime.job.completed", {
+        emitter.emit("coordinator.job.completed", {
             "job_id": cfg.job_id,
             "task_id": cfg.task_id,
             "bundle_sha": prepare_result.bundle_sha,
@@ -481,17 +483,17 @@ def _stage_finalize(
                 prepare_result.bundle_sha, result.git_ref
             ),
         })
-        logger.success(f"[{cfg.job_id}] runtime.job.completed emitted")
+        logger.success(f"[{cfg.job_id}] coordinator.job.completed emitted")
         return True
     else:
-        emitter.emit("runtime.job.failed", {
+        emitter.emit("coordinator.job.failed", {
             "job_id": cfg.job_id,
             "task_id": cfg.task_id,
             "bundle_sha": prepare_result.bundle_sha,
             "error": result.error,
             "stage": "finalize",
         })
-        logger.error(f"[{cfg.job_id}] runtime.job.failed in finalize: {result.error}")
+        logger.error(f"[{cfg.job_id}] coordinator.job.failed in finalize: {result.error}")
         return False
 
 
@@ -516,13 +518,13 @@ def _emit_job_failed(
     exc: Exception,
     stage: str,
 ) -> None:
-    """Emit runtime.job.failed event with stage information.
+    """Emit coordinator.job.failed event with stage information.
 
     Handles cases where config/emitter may not be initialized yet.
     """
     if emitter is None:
         # Cannot emit without emitter - just log
-        logger.error(f"Cannot emit runtime.job.failed: emitter not initialized. Error: {exc}")
+        logger.error(f"Cannot emit coordinator.job.failed: emitter not initialized. Error: {exc}")
         return
 
     tb = traceback.format_exc()
@@ -535,7 +537,7 @@ def _emit_job_failed(
     job_id = cfg.job_id if cfg else ""
     task_id = cfg.task_id if cfg else ""
 
-    emitter.emit("runtime.job.failed", {
+    emitter.emit("coordinator.job.failed", {
         "job_id": job_id,
         "task_id": task_id,
         "bundle_sha": bundle_sha,
@@ -576,7 +578,9 @@ def main() -> None:
 
         # PREPARE stage
         current_stage = "prepare"
+        emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "prepare"})
         prepare_result = _stage_prepare(cfg, bundle_path, target_path, artifacts_path, emitter)
+        emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "prepare"})
 
         # START stage (bind + launch agent)
         current_stage = "start"
@@ -588,18 +592,23 @@ def main() -> None:
 
         # FINALIZE stage
         current_stage = "finalize"
+        emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "finalize"})
         success = _stage_finalize(
             cfg, result, prepare_result, bundle_path, target_path, artifacts_path, emitter
         )
+        if success:
+            emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "finalize"})
 
         if not success:
             sys.exit(1)
 
         # POST-SUCCESS soft phase (failures here do NOT affect job terminal state)
         current_stage = "post_success"
+        emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "post_success"})
         _run_post_success(
             cfg, bundle_path, prepare_result.bundle_yaml, prepare_result.bundle_sha, emitter
         )
+        emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "post_success"})
 
     except Exception as exc:
         tb = traceback.format_exc()
@@ -660,7 +669,7 @@ def _run_post_success(
 
     Loads analyzers from bundle/observations/*.py, fetches all events for the
     job from Pasloe, and runs each analyzer. Results are emitted as
-    observation.<analyzer_name> events. Failures here are soft — they do not
+    coordinator.analyzer.result events. Failures here are soft — they do not
     change the Job's terminal state.
     """
     from yoitsu_contracts.client import PasloeClient
@@ -670,9 +679,9 @@ def _run_post_success(
     ANALYZER_TIMEOUT = 60  # per-analyzer timeout
 
     # Diagnostic events that should NOT count as "already done" (failed analyzers should retry)
-    _OBSERVATION_DIAGNOSTICS = frozenset({
-        "observation.analyzer_failed",
-        "observation.stage_timeout",
+    _ANALYZER_DIAGNOSTICS = frozenset({
+        EventTypes.COORDINATOR_ANALYZER_FAILED,
+        EventTypes.COORDINATOR_STAGE_FAILED,
     })
 
     obs_dir = bundle_path / "observations"
@@ -702,15 +711,14 @@ def _run_post_success(
     finally:
         client.close()
 
-    # Build idempotency set from already-emitted observation events in the job's history
-    # Exclude diagnostic events (analyzer_failed, stage_timeout) — failed analyzers should retry
+    # Build idempotency set from already-emitted analyzer results in the job's history
+    # Exclude diagnostic events (analyzer.failed, stage.failed) — failed analyzers should retry
     already_done: set[str] = {
-        e["data"]["analyzer_name"]
+        e["data"]["name"]
         for e in events
-        if e.get("type", "").startswith("observation.")
-        and e.get("type") not in _OBSERVATION_DIAGNOSTICS
+        if e.get("type", "") == EventTypes.COORDINATOR_ANALYZER_RESULT
         and isinstance(e.get("data"), dict)
-        and e["data"].get("analyzer_name")
+        and e["data"].get("name")
     }
 
     import time as _time
@@ -719,9 +727,10 @@ def _run_post_success(
     for analyzer_file in analyzer_files:
         if _time.monotonic() >= stage_deadline:
             logger.warning(f"[{cfg.job_id}] Observation stage timeout reached")
-            emitter.emit(EventTypes.OBSERVATION_STAGE_TIMEOUT, {
+            emitter.emit(EventTypes.COORDINATOR_STAGE_FAILED, {
                 "job_id": cfg.job_id,
-                "bundle_sha": bundle_sha,
+                "stage": "analyzer",
+                "error": "timeout",
             })
             return
 
@@ -750,9 +759,9 @@ def _run_post_success(
                 payload: dict = {"results": result}
             else:
                 payload = result if isinstance(result, dict) else {}
-            emitter.emit(f"observation.{analyzer_name}", {
+            emitter.emit(EventTypes.COORDINATOR_ANALYZER_RESULT, {
                 "job_id": cfg.job_id,
-                "analyzer_name": analyzer_name,
+                "name": analyzer_name,
                 "bundle_sha": bundle_sha,
                 **payload,
             })
@@ -760,9 +769,9 @@ def _run_post_success(
 
         except TimeoutError:
             logger.warning(f"[{cfg.job_id}] Analyzer {analyzer_name!r} timed out")
-            emitter.emit(EventTypes.OBSERVATION_ANALYZER_FAILED, {
+            emitter.emit(EventTypes.COORDINATOR_ANALYZER_FAILED, {
                 "job_id": cfg.job_id,
-                "analyzer_name": analyzer_name,
+                "name": analyzer_name,
                 "error": "timeout",
             })
         except AttributeError as exc:
@@ -774,9 +783,9 @@ def _run_post_success(
                 else traceback.format_exc()
             )
             logger.error(f"[{cfg.job_id}] Analyzer {analyzer_name!r} failed: {exc}")
-            emitter.emit(EventTypes.OBSERVATION_ANALYZER_FAILED, {
+            emitter.emit(EventTypes.COORDINATOR_ANALYZER_FAILED, {
                 "job_id": cfg.job_id,
-                "analyzer_name": analyzer_name,
+                "name": analyzer_name,
                 "error": str(exc),
                 "traceback": tb[:2000],
             })

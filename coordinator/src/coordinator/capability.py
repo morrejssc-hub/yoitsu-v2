@@ -121,7 +121,7 @@ def run_capability_setup(
             # Legacy capability that raises instead of returning result
             logger.error(f"Capability {name!r} raised exception: {exc}")
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
                     "capability_name": name,
@@ -146,7 +146,7 @@ def run_capability_setup(
             logger.error(f"Capability {name!r} setup failed: {result.error}")
             # Add capability.failed event
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
                     "capability_name": name,
@@ -180,7 +180,7 @@ def run_capability_finalize(
             # Legacy capability that raises instead of returning result
             logger.error(f"Capability {name!r} raised exception: {exc}")
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
                     "capability_name": name,
@@ -205,7 +205,7 @@ def run_capability_finalize(
             logger.error(f"Capability {name!r} finalize failed: {result.error}")
             # Add capability.failed event
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
                     "capability_name": name,
