@@ -44,6 +44,10 @@ class CapabilityContext:
     task_id: str = ""
     goal: str = ""
 
+    # Repo URLs for capabilities that need them (e.g., git capability)
+    bundle_repo: str = ""
+    target_repo: str = ""
+
     # Additional metadata capabilities may need
     bundle_sha: str = ""
     agent_result: Any = None  # AgentResult type, only available in finalize
@@ -73,10 +77,29 @@ class CapabilityError(RuntimeError):
 
 
 def load_capabilities(bundle_path: Path, names: list[str]) -> list[ModuleType]:
-    """Load capability modules from bundle/capabilities/. Returns list in order."""
+    """Load capability modules. Returns list in order.
+
+    First checks if a capability is a built-in (provided by coordinator).
+    If not, loads from bundle/capabilities/<name>.py.
+    """
+    from coordinator.builtin_capabilities import get_builtin_capability
+
     caps_dir = bundle_path / "capabilities"
     modules = []
     for name in names:
+        # Check for built-in capability first
+        builtin = get_builtin_capability(name)
+        if builtin is not None:
+            # Verify it has setup/finalize
+            if not hasattr(builtin, "setup") or not hasattr(builtin, "finalize"):
+                raise AttributeError(
+                    f"Built-in capability {name!r} must expose setup() and finalize()"
+                )
+            modules.append(builtin)
+            logger.debug(f"Loaded built-in capability: {name}")
+            continue
+
+        # Load from bundle/capabilities/<name>.py
         cap_file = caps_dir / f"{name}.py"
         if not cap_file.exists():
             raise FileNotFoundError(

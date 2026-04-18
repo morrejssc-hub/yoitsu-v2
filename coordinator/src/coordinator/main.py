@@ -298,11 +298,18 @@ def _stage_prepare(
     artifacts_path: Path,
     emitter: CoordinatorEmitter,
 ) -> PrepareResult:
-    """PREPARE stage: clone repos, load bundle, setup S3, run capabilities."""
-    logger.info(f"[{cfg.job_id}] PREPARE: cloning bundle and target")
+    """PREPARE stage: clone bundle, load bundle yaml, setup S3, run capabilities.
 
+    Note: Target repo clone is handled by git capability (if declared).
+    Coordinator only ensures target volume exists and is writable.
+    """
+    logger.info(f"[{cfg.job_id}] PREPARE: cloning bundle")
+
+    # Clone bundle (coordinator owns bundle lifecycle)
     git_clone(cfg.bundle_repo, str(bundle_path), branch="main")
-    git_clone(cfg.target_repo, str(target_path))
+
+    # Ensure target volume exists (git capability will clone if declared)
+    target_path.mkdir(parents=True, exist_ok=True)
 
     bundle_sha = read_head_sha(bundle_path)
     bundle_yaml = load_bundle_yaml(bundle_path)
@@ -340,6 +347,8 @@ def _stage_prepare(
             bundle_path=bundle_path,
             target_path=target_path,
             role=cfg.role,
+            bundle_repo=cfg.bundle_repo,
+            target_repo=cfg.target_repo,
             bundle_sha=bundle_sha,
         )
         try:
@@ -429,6 +438,8 @@ def _stage_finalize(
             bundle_path=bundle_path,
             target_path=target_path,
             role=cfg.role,
+            bundle_repo=cfg.bundle_repo,
+            target_repo=cfg.target_repo,
             bundle_sha=prepare_result.bundle_sha,
             agent_result=result,
         )
@@ -458,8 +469,9 @@ def _stage_finalize(
             except Exception as exc:
                 logger.warning(f"S3 upload failed for {name!r}: {exc}")
 
+    # Push bundle (coordinator owns bundle lifecycle)
+    # Target push is handled by git capability (if declared)
     git_push(bundle_path, cfg.bundle_repo, branch="main")
-    git_push(target_path, cfg.target_repo, branch="main")
 
     if result.success:
         emitter.emit("runtime.job.completed", {
