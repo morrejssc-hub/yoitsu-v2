@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from trenni.supervisor import Supervisor
+from trenni.task_manager import TaskManager
 
 
 class _FakePasloe:
@@ -32,7 +32,7 @@ class _FakePasloe:
         return []
 
 
-class _FakePodManager:
+class _FakeJobManager:
     pass
 
 
@@ -42,7 +42,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
         poll_interval_seconds=1.0,
         supervisor_backfill_seconds=30.0,
     )
-    sup = Supervisor(settings, _FakePodManager())
+    sup = TaskManager(settings, _FakeJobManager())
     sup._pasloe = _FakePasloe([[
         {
             "id": "evt-trigger",
@@ -60,7 +60,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
             "type": "supervisor.job.launched",
             "ts": "2026-01-01T00:00:01+00:00",
             "data": {
-                "job_id": Supervisor._stable_id("job", "root", "task-1", "worker"),
+                "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),
                 "task_id": "task-1",
                 "pod_id": "yoitsu-job-1",
                 "role": "worker",
@@ -71,7 +71,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
             "type": "agent.job.completed",
             "ts": "2026-01-01T00:00:02+00:00",
             "data": {
-                "job_id": Supervisor._stable_id("job", "root", "task-1", "worker"),
+                "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),
                 "task_id": "task-1",
             },
         },
@@ -80,7 +80,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
             "type": "runtime.job.completed",
             "ts": "2026-01-01T00:00:03+00:00",
             "data": {
-                "job_id": Supervisor._stable_id("job", "root", "task-1", "worker"),
+                "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),
                 "task_id": "task-1",
             },
         },
@@ -88,7 +88,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
 
     sup.rebuild_state()
 
-    job_id = Supervisor._stable_id("job", "root", "task-1", "worker")
+    job_id = TaskManager._stable_id("job", "root", "task-1", "worker")
     assert list(sup.state.jobs) == [job_id]
     assert sup.state.jobs[job_id].status == "completed"
     assert sup.state.jobs[job_id].pod_id == "yoitsu-job-1"

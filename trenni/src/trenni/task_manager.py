@@ -1,7 +1,8 @@
 """Trenni event consumer + scheduling engine.
 
 Runs in a background thread. Polls Pasloe for new events, applies them
-to TrenniState, launches pending Jobs, and performs supervisor backfill.
+to TrenniState, hands ready Jobs off to the JobManager, and performs
+supervisor terminal-state backfill once a pod exits.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from loguru import logger
 
 from yoitsu_contracts.client import PasloeClient
 
-from trenni.pod_manager import PodManager
+from trenni.job_manager import JobManager
 from trenni.settings import TrenniSettings
 from trenni.state import (
     JobState,
@@ -26,11 +27,11 @@ from trenni.state import (
 )
 
 
-class Supervisor:
-    def __init__(self, settings: TrenniSettings, pod_manager: PodManager) -> None:
+class TaskManager:
+    def __init__(self, settings: TrenniSettings, job_manager: JobManager) -> None:
         self._settings = settings
         self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
-        self._pod = pod_manager
+        self._jobs = job_manager
         self.state = TrenniState()
         # task IDs for which orchestrator.task.created has been emitted to Pasloe
         self._emitted_task_events: set[str] = set()
@@ -38,8 +39,6 @@ class Supervisor:
         self._emitted_task_terminals: set[str] = set()
         # job_id → (monotonic exit time, coordinator exit code)
         self._pod_exit_times: dict[str, tuple[float, int]] = {}
-        # pod_id → coordinator container name
-        self._coordinator_containers: dict[str, str] = {}
         # bundle_url → BundleObservation config cache
         self._bundle_observation_config: dict[str, dict] = {}
 
@@ -78,13 +77,13 @@ class Supervisor:
         """Main event loop. Blocks forever."""
         self.rebuild_state()
         self._pasloe.register_source(metadata={"component": "trenni"})
-        logger.info("Trenni supervisor running")
+        logger.info("Trenni TaskManager running")
 
         while True:
             try:
                 self._tick()
             except Exception as exc:
-                logger.error(f"Supervisor tick error: {exc}")
+                logger.error(f"TaskManager tick error: {exc}")
             time.sleep(self._settings.poll_interval_seconds)
 
     # ------------------------------------------------------------------
@@ -327,12 +326,9 @@ class Supervisor:
                 self._launch_job(job)
 
     def _launch_job(self, job: JobState) -> None:
-        pod_id = f"yoitsu-{job.job_id[:12]}"
         try:
-            self._pod.create_pod(pod_id)
+            pod_id = self._jobs.launch_job(job, on_exit=self._on_pod_exit)
             job.pod_id = pod_id
-            coordinator_name = self._pod.start_coordinator(pod_id, job)
-            self._coordinator_containers[pod_id] = coordinator_name
 
             self._pasloe.append_event("supervisor.job.launched", data={
                 "job_id": job.job_id,
@@ -341,13 +337,9 @@ class Supervisor:
                 "role": job.role,
             })
             job.status = "active"
-
-            self._pod.watch_pod_async(
-                pod_id, job.job_id, coordinator_name,
-                on_exit=self._on_pod_exit,
-            )
             logger.info(f"Launched Job {job.job_id[:8]} in pod {pod_id}")
         except Exception as exc:
+            pod_id = job.pod_id or f"yoitsu-{job.job_id[:12]}"
             logger.error(f"Failed to launch Job {job.job_id[:8]}: {exc}")
             self._pasloe.append_event("supervisor.job.failed", data={
                 "job_id": job.job_id,
@@ -359,7 +351,7 @@ class Supervisor:
             job.cause = "supervisor"
 
     def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
-        """Called by pod_manager background thread when Coordinator exits."""
+        """Called by job manager background thread when Coordinator exits."""
         logger.info(f"Pod {pod_id} exited (job={job_id[:8]}, code={exit_code})")
         self._pod_exit_times[job_id] = (time.monotonic(), exit_code)
 
@@ -424,7 +416,7 @@ class Supervisor:
             # Destroy pod
             if job.pod_id:
                 try:
-                    self._pod.destroy_pod(job.pod_id)
+                    self._jobs.destroy_job(job.pod_id)
                 except Exception as exc:
                     logger.warning(f"Failed to destroy pod {job.pod_id}: {exc}")
 

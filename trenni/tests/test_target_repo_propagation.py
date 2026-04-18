@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from trenni import supervisor as supervisor_mod
+from trenni import task_manager as task_manager_mod
 from trenni.state import TaskState, add_job_to_state
 
 
@@ -22,22 +22,22 @@ class _FakePasloeClient:
         return None
 
 
-class _FakePodManager:
+class _FakeJobManager:
     pass
 
 
-def _new_supervisor(monkeypatch):
-    monkeypatch.setattr(supervisor_mod, "PasloeClient", _FakePasloeClient)
+def _new_task_manager(monkeypatch):
+    monkeypatch.setattr(task_manager_mod, "PasloeClient", _FakePasloeClient)
     settings = SimpleNamespace(
         pasloe_url="http://pasloe:8080",
         poll_interval_seconds=1.0,
         supervisor_backfill_seconds=30.0,
     )
-    return supervisor_mod.Supervisor(settings, _FakePodManager())
+    return task_manager_mod.TaskManager(settings, _FakeJobManager())
 
 
 def test_trigger_carries_target_repo(monkeypatch) -> None:
-    sup = _new_supervisor(monkeypatch)
+    sup = _new_task_manager(monkeypatch)
     sup._handle_trigger(
         {
             "task_id": "task-1",
@@ -53,7 +53,7 @@ def test_trigger_carries_target_repo(monkeypatch) -> None:
 
 
 def test_trigger_defaults_target_repo_to_bundle(monkeypatch) -> None:
-    sup = _new_supervisor(monkeypatch)
+    sup = _new_task_manager(monkeypatch)
     sup._handle_trigger(
         {
             "task_id": "task-1",
@@ -67,7 +67,7 @@ def test_trigger_defaults_target_repo_to_bundle(monkeypatch) -> None:
 
 
 def test_spawn_inherits_parent_target_repo(monkeypatch) -> None:
-    sup = _new_supervisor(monkeypatch)
+    sup = _new_task_manager(monkeypatch)
     sup.state.tasks["task-parent"] = TaskState(
         task_id="task-parent",
         goal="p",

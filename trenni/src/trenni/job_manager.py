@@ -1,7 +1,8 @@
-"""Podman pod and container lifecycle management.
+"""Job lifecycle management: pod create + coordinator boot + watcher.
 
-Uses the Podman CLI via subprocess rather than podman-py, which avoids
-SDK version fragility and works wherever `podman` is in PATH.
+Backend: Podman CLI via subprocess. Owns pod-scoped credentials and the
+mapping pod_id → coordinator container, so the TaskManager only sees
+the high-level launch_job / destroy_job interface.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ def _run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
     return result
 
 
-class PodManager:
+class JobManager:
     def __init__(
         self,
         *,
@@ -47,51 +48,42 @@ class PodManager:
         # In-memory only — Trenni crash means all pods die anyway.
         self._token_to_pod: dict[str, str] = {}
         self._pod_to_token: dict[str, str] = {}
+        # pod_id → coordinator container name (used by watcher).
+        self._coordinator_containers: dict[str, str] = {}
 
-    def create_pod(self, pod_id: str) -> str:
-        """Create a named Podman pod with host network. Returns the pod token."""
-        _run(["pod", "create", "--name", pod_id, "--network", "host"])
-        for vol in self._pod_volumes(pod_id):
-            _run(["volume", "create", vol], check=False)
-        token = self._issue_pod_token(pod_id)
-        logger.info(f"Created pod: {pod_id}")
-        return token
+    # ------------------------------------------------------------------
+    # High-level: TaskManager calls these.
+    # ------------------------------------------------------------------
 
-    def _issue_pod_token(self, pod_id: str) -> str:
-        token = secrets.token_urlsafe(32)
-        self._token_to_pod[token] = pod_id
-        self._pod_to_token[pod_id] = token
-        return token
+    def launch_job(
+        self,
+        job: JobState,
+        *,
+        on_exit: Callable[[str, str, int], None],
+    ) -> str:
+        """Create the pod, start its Coordinator, and begin watching for exit.
 
-    def _revoke_pod_token(self, pod_id: str) -> None:
-        token = self._pod_to_token.pop(pod_id, None)
-        if token is not None:
-            self._token_to_pod.pop(token, None)
+        Raises on any setup failure. Caller (TaskManager) is responsible for
+        emitting the supervisor.job.launched / supervisor.job.failed events.
+        """
+        pod_id = self._pod_id_for_job(job.job_id)
+        self._create_pod(pod_id)
+        coordinator_name = self._start_coordinator(pod_id, job)
+        self._coordinator_containers[pod_id] = coordinator_name
+        self._watch_pod_async(pod_id, job.job_id, coordinator_name, on_exit=on_exit)
+        return pod_id
 
-    def resolve_pod_by_token(self, token: str) -> str | None:
-        """Reverse-lookup the pod_id for a bearer token. None on miss."""
-        return self._token_to_pod.get(token)
+    def destroy_job(self, pod_id: str) -> None:
+        """Tear down the pod and revoke its credentials."""
+        _run(["pod", "stop", pod_id, "--time", "10"], check=False)
+        _run(["pod", "rm", "-f", pod_id], check=False)
+        self._coordinator_containers.pop(pod_id, None)
+        self._revoke_pod_token(pod_id)
+        logger.info(f"Destroyed pod: {pod_id}")
 
-    def start_coordinator(self, pod_id: str, job: JobState) -> str:
-        """Start the Coordinator container inside pod. Returns container name."""
-        container_name = f"{pod_id}-coordinator"
-        env = self._coordinator_env(job, pod_id=pod_id)
-        mounts = self._coordinator_mounts(pod_id)
-
-        args = [
-            "run", "--detach",
-            "--pod", pod_id,
-            "--name", container_name,
-        ]
-        for k, v in env.items():
-            args += ["-e", f"{k}={v}"]
-        for m in mounts:
-            args += ["-v", m]
-        args.append(self._coordinator_image)
-
-        _run(args)
-        logger.info(f"Started Coordinator in pod {pod_id}: {container_name}")
-        return container_name
+    # ------------------------------------------------------------------
+    # Container primitives: container_api forwards Coordinator requests here.
+    # ------------------------------------------------------------------
 
     def start_container_in_pod(
         self,
@@ -104,7 +96,7 @@ class PodManager:
         command: list[str] | None = None,
         ports: list[str] | None = None,
     ) -> str:
-        """Container primitives API: start an arbitrary container in a pod."""
+        """Start an arbitrary container in a pod."""
         container_name = f"{pod_id}-{name}"
         args = [
             "run", "--detach",
@@ -136,7 +128,6 @@ class PodManager:
         parts = result.stdout.strip().split()
         state = parts[0] if parts else "unknown"
         exit_code = int(parts[1]) if len(parts) > 1 else None
-        # Normalize podman states to running / exited
         if state in ("running",):
             return {"state": "running"}
         return {"state": "exited", "exit_code": exit_code}
@@ -145,7 +136,60 @@ class PodManager:
         _run(["stop", container_id], check=False)
         _run(["rm", "-f", container_id], check=False)
 
-    def watch_pod_async(
+    # ------------------------------------------------------------------
+    # Authn: container_api dependency calls this on inbound requests.
+    # ------------------------------------------------------------------
+
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        """Reverse-lookup the pod_id for a bearer token. None on miss."""
+        return self._token_to_pod.get(token)
+
+    # ------------------------------------------------------------------
+    # Internal helpers.
+    # ------------------------------------------------------------------
+
+    def _create_pod(self, pod_id: str) -> str:
+        """Create a named Podman pod with host network. Returns the pod token."""
+        _run(["pod", "create", "--name", pod_id, "--network", "host"])
+        for vol in self._pod_volumes(pod_id):
+            _run(["volume", "create", vol], check=False)
+        token = self._issue_pod_token(pod_id)
+        logger.info(f"Created pod: {pod_id}")
+        return token
+
+    def _issue_pod_token(self, pod_id: str) -> str:
+        token = secrets.token_urlsafe(32)
+        self._token_to_pod[token] = pod_id
+        self._pod_to_token[pod_id] = token
+        return token
+
+    def _revoke_pod_token(self, pod_id: str) -> None:
+        token = self._pod_to_token.pop(pod_id, None)
+        if token is not None:
+            self._token_to_pod.pop(token, None)
+
+    def _start_coordinator(self, pod_id: str, job: JobState) -> str:
+        """Start the Coordinator container inside pod. Returns container name."""
+        container_name = f"{pod_id}-coordinator"
+        env = self._coordinator_env(job, pod_id=pod_id)
+        mounts = self._coordinator_mounts(pod_id)
+
+        args = [
+            "run", "--detach",
+            "--pod", pod_id,
+            "--name", container_name,
+        ]
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+        for m in mounts:
+            args += ["-v", m]
+        args.append(self._coordinator_image)
+
+        _run(args)
+        logger.info(f"Started Coordinator in pod {pod_id}: {container_name}")
+        return container_name
+
+    def _watch_pod_async(
         self,
         pod_id: str,
         job_id: str,
@@ -167,13 +211,6 @@ class PodManager:
 
         t = threading.Thread(target=_watch, daemon=True, name=f"watch-{pod_id[:8]}")
         t.start()
-
-    def destroy_pod(self, pod_id: str) -> None:
-        """Stop and remove the pod and its containers."""
-        _run(["pod", "stop", pod_id, "--time", "10"], check=False)
-        _run(["pod", "rm", "-f", pod_id], check=False)
-        self._revoke_pod_token(pod_id)
-        logger.info(f"Destroyed pod: {pod_id}")
 
     def _coordinator_env(
         self,
@@ -221,3 +258,7 @@ class PodManager:
             f"{pod_id}-artifacts-vol",
             f"{pod_id}-comms-vol",
         ]
+
+    @staticmethod
+    def _pod_id_for_job(job_id: str) -> str:
+        return f"yoitsu-{job_id[:12]}"

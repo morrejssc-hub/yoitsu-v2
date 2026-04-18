@@ -4,7 +4,7 @@ Called by Coordinator containers to dynamically start/stop/inspect
 other containers (Agent, Sidecar) within their Pod.
 
 Authn model: each pod is issued a random bearer token at create time
-(see PodManager._issue_pod_token). Coordinator presents it via the
+(see JobManager._issue_pod_token). Coordinator presents it via the
 Authorization header; the dependency below reverse-resolves it to
 pod_id, so pod_id never appears in request URLs.
 """
@@ -17,27 +17,27 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-# Injected at startup by main.py
-_pod_manager = None
-_supervisor_state = None
+# Injected at startup by main.py.
+_job_manager = None
+_task_manager_state = None
 
 app = FastAPI(title="Trenni Container API", version="2.0")
 
 
-def init(pod_manager: Any, supervisor_state: Any) -> None:
-    global _pod_manager, _supervisor_state
-    _pod_manager = pod_manager
-    _supervisor_state = supervisor_state
+def init(job_manager: Any, task_manager_state: Any) -> None:
+    global _job_manager, _task_manager_state
+    _job_manager = job_manager
+    _task_manager_state = task_manager_state
 
 
 def require_pod(authorization: str | None = Header(default=None)) -> str:
     """Dependency: resolve Bearer token to pod_id, raise 401 on miss."""
-    if _pod_manager is None:
+    if _job_manager is None:
         raise HTTPException(503, "Container API not initialized")
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "Missing Bearer token")
     token = authorization.split(" ", 1)[1].strip()
-    pod_id = _pod_manager.resolve_pod_by_token(token)
+    pod_id = _job_manager.resolve_pod_by_token(token)
     if pod_id is None:
         raise HTTPException(401, "Invalid or expired pod token")
     return pod_id
@@ -70,7 +70,7 @@ async def start_container(
     _check_image_allowed(pod_id, body.image)
 
     try:
-        container_id = _pod_manager.start_container_in_pod(
+        container_id = _job_manager.start_container_in_pod(
             pod_id,
             name=body.name,
             image=body.image,
@@ -91,7 +91,7 @@ async def stop_container(
     pod_id: str = Depends(require_pod),
 ) -> dict:
     try:
-        _pod_manager.stop_container(pod_id, container_id)
+        _job_manager.stop_container(pod_id, container_id)
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
     return {"ok": True}
@@ -102,7 +102,7 @@ async def get_container_status(
     container_id: str,
     pod_id: str = Depends(require_pod),
 ) -> ContainerStatusResponse:
-    status = _pod_manager.get_container_status(pod_id, container_id)
+    status = _job_manager.get_container_status(pod_id, container_id)
     return ContainerStatusResponse(
         state=status.get("state", "unknown"),
         exit_code=status.get("exit_code"),
@@ -127,12 +127,12 @@ def _check_image_allowed(pod_id: str, image: str) -> None:
     the allowed_images list from the job's bundle envelope and rejects
     images that don't match any glob pattern.
     """
-    if _supervisor_state is None:
+    if _task_manager_state is None:
         return
 
     # Find the job for this pod
     job = next(
-        (j for j in _supervisor_state.jobs.values() if j.pod_id == pod_id),
+        (j for j in _task_manager_state.jobs.values() if j.pod_id == pod_id),
         None,
     )
     if job is None:

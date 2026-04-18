@@ -1,4 +1,4 @@
-"""Trenni entry point: starts the Container API server + supervisor event loop."""
+"""Trenni entry point: starts the Container API server + task manager loop."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import uvicorn
 from loguru import logger
 
 from trenni.container_api import app, init as init_container_api
-from trenni.pod_manager import PodManager
+from trenni.job_manager import JobManager
 from trenni.settings import TrenniSettings
-from trenni.supervisor import Supervisor
+from trenni.task_manager import TaskManager
 
 
 def _runtime_api_url(settings: TrenniSettings) -> str:
@@ -28,20 +28,20 @@ def main() -> None:
 
     settings = TrenniSettings()
 
-    pod_manager = PodManager(
+    job_manager = JobManager(
         pasloe_url=settings.pasloe_url,
         trenni_url=_runtime_api_url(settings),
         coordinator_image=settings.coordinator_image,
         agent_image=settings.agent_image,
     )
 
-    supervisor = Supervisor(settings, pod_manager)
+    task_manager = TaskManager(settings, job_manager)
 
-    # Wire the container API to the live state and pod manager
-    init_container_api(pod_manager, supervisor.state)
+    # Wire the container API to the live state and job manager.
+    init_container_api(job_manager, task_manager.state)
 
-    # Run supervisor in a background thread
-    t = threading.Thread(target=supervisor.run, daemon=True, name="supervisor")
+    # Run the task manager in a background thread.
+    t = threading.Thread(target=task_manager.run, daemon=True, name="task_manager")
     t.start()
 
     logger.info(f"Trenni Container API listening on {settings.api_host}:{settings.api_port}")

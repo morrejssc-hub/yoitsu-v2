@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from trenni import supervisor as supervisor_mod
+from trenni import task_manager as task_manager_mod
 from trenni.state import TaskState, add_job_to_state
 
 
@@ -23,27 +23,27 @@ class _FakePasloeClient:
         return None
 
 
-class _FakePodManager:
+class _FakeJobManager:
     def __init__(self) -> None:
         self.destroyed: list[str] = []
 
-    def destroy_pod(self, pod_id: str) -> None:
+    def destroy_job(self, pod_id: str) -> None:
         self.destroyed.append(pod_id)
 
 
-def _new_supervisor(monkeypatch):
-    monkeypatch.setattr(supervisor_mod, "PasloeClient", _FakePasloeClient)
+def _new_task_manager(monkeypatch):
+    monkeypatch.setattr(task_manager_mod, "PasloeClient", _FakePasloeClient)
     settings = SimpleNamespace(
         pasloe_url="http://pasloe:8080",
         poll_interval_seconds=1.0,
         supervisor_backfill_seconds=0.0,
     )
-    pod = _FakePodManager()
-    return supervisor_mod.Supervisor(settings, pod), pod
+    job_manager = _FakeJobManager()
+    return task_manager_mod.TaskManager(settings, job_manager), job_manager
 
 
 def test_clean_exit_after_runtime_completed_does_not_emit_crash(monkeypatch) -> None:
-    sup, pod = _new_supervisor(monkeypatch)
+    sup, job_manager = _new_task_manager(monkeypatch)
     sup.state.tasks["task-1"] = TaskState(
         task_id="task-1",
         goal="do work",
@@ -67,11 +67,11 @@ def test_clean_exit_after_runtime_completed_does_not_emit_crash(monkeypatch) -> 
     sup._backfill_supervisor_terminals()
 
     assert sup._pasloe.events == []
-    assert pod.destroyed == ["yoitsu-job-1"]
+    assert job_manager.destroyed == ["yoitsu-job-1"]
 
 
 def test_nonzero_exit_after_runtime_completed_emits_crash_diagnostic(monkeypatch) -> None:
-    sup, pod = _new_supervisor(monkeypatch)
+    sup, job_manager = _new_task_manager(monkeypatch)
     sup.state.tasks["task-1"] = TaskState(
         task_id="task-1",
         goal="do work",
@@ -100,4 +100,4 @@ def test_nonzero_exit_after_runtime_completed_emits_crash_diagnostic(monkeypatch
             {"job_id": "job-1", "pod_id": "yoitsu-job-1", "exit_code": "137"},
         )
     ]
-    assert pod.destroyed == ["yoitsu-job-1"]
+    assert job_manager.destroyed == ["yoitsu-job-1"]
