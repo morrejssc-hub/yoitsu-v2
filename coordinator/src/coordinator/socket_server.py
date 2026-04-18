@@ -45,8 +45,8 @@ def accept_agent_result(
     server: socket.socket,
     socket_path: str,
     *,
-    timeout_seconds: int,
-    read_timeout: int = 60,
+    timeout_seconds: float,
+    read_timeout: float = 60,
 ) -> AgentResult:
     """Wait for Agent to connect on pre-bound socket. Call AFTER starting Agent.
 
@@ -55,9 +55,14 @@ def accept_agent_result(
     Args:
         server: Pre-bound server socket.
         socket_path: Path to the socket file.
-        timeout_seconds: Timeout for accepting a connection.
-        read_timeout: Maximum total time for reading data (default 60s).
+        timeout_seconds: Timeout for accepting a connection. Must be > 0.
+        read_timeout: Maximum total time for reading data (default 60s). Must be > 0.
     """
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be > 0")
+    if read_timeout <= 0:
+        raise ValueError("read_timeout must be > 0")
+
     server.settimeout(timeout_seconds)
     logger.info(f"Waiting for Agent on {socket_path} (timeout={timeout_seconds}s)")
 
@@ -66,12 +71,6 @@ def accept_agent_result(
     except socket.timeout:
         logger.error(f"Timed out waiting for Agent connection after {timeout_seconds}s")
         return AgentResult(success=False, error=f"Agent connection timed out after {timeout_seconds}s")
-    except OSError as e:
-        # Handle non-blocking mode (timeout=0) which raises BlockingIOError
-        if e.errno == 11:  # EAGAIN/EWOULDBLOCK
-            logger.error(f"Timed out waiting for Agent connection after {timeout_seconds}s")
-            return AgentResult(success=False, error=f"Agent connection timed out after {timeout_seconds}s")
-        raise
     finally:
         server.close()
         try:
@@ -95,13 +94,6 @@ def accept_agent_result(
     except socket.timeout:
         logger.error(f"Timed out reading Agent data after {read_timeout}s")
         return AgentResult(success=False, error=f"Agent read timed out after {read_timeout}s")
-    except OSError as e:
-        # Handle non-blocking mode which raises BlockingIOError
-        if e.errno == 11:  # EAGAIN/EWOULDBLOCK
-            logger.error(f"Timed out reading Agent data after {read_timeout}s")
-            return AgentResult(success=False, error=f"Agent read timed out after {read_timeout}s")
-        logger.error(f"Error reading Agent data: {e}")
-        return AgentResult(success=False, error=str(e))
     except Exception as exc:
         logger.error(f"Error reading Agent data: {exc}")
         return AgentResult(success=False, error=str(exc))
@@ -119,7 +111,7 @@ def accept_agent_result(
 
 
 # Backward-compatible wrapper for existing callers
-def wait_for_agent(socket_path: str, *, timeout_seconds: int) -> AgentResult:
+def wait_for_agent(socket_path: str, *, timeout_seconds: float) -> AgentResult:
     """Legacy wrapper: bind + accept in one call. Prefer bind_socket + accept_agent_result."""
     server = bind_socket(socket_path)
     return accept_agent_result(server, socket_path, timeout_seconds=timeout_seconds)

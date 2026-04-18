@@ -56,7 +56,7 @@ def test_accept_agent_result_slow_trickle_triggers_read_timeout(tmp_path: Path) 
             server,
             socket_path,
             timeout_seconds=5,
-            read_timeout=0,  # Will use max(0.1, remaining) so minimum 0.1s
+            read_timeout=0.3,
         )
 
         # The result should indicate failure due to read timeout
@@ -147,7 +147,7 @@ def test_accept_agent_result_read_timeout_enforced_not_per_recv(tmp_path: Path) 
             server,
             socket_path,
             timeout_seconds=5,
-            read_timeout=0,  # Will use max(0.1, remaining) -> 0.1s min
+            read_timeout=0.3,
         )
         elapsed = time.monotonic() - start_time
 
@@ -168,9 +168,21 @@ def test_accept_agent_result_connection_timeout(tmp_path: Path) -> None:
     result = accept_agent_result(
         server,
         socket_path,
-        timeout_seconds=0,  # Will use max(0.1, remaining) -> 0.1s min for accept
+        timeout_seconds=0.1,
         read_timeout=10,
     )
 
     assert result.success is False
     assert "connection" in result.error.lower() and "timed out" in result.error.lower()
+
+
+def test_accept_agent_result_rejects_non_positive_timeouts(tmp_path: Path) -> None:
+    socket_path = str(tmp_path / "test.sock")
+    server = bind_socket(socket_path)
+
+    with pytest.raises(ValueError, match="timeout_seconds must be > 0"):
+        accept_agent_result(server, socket_path, timeout_seconds=0, read_timeout=10)
+
+    server = bind_socket(socket_path)
+    with pytest.raises(ValueError, match="read_timeout must be > 0"):
+        accept_agent_result(server, socket_path, timeout_seconds=1, read_timeout=0)
