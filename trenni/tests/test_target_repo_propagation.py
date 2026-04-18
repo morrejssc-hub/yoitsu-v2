@@ -63,10 +63,10 @@ def test_spawn_inherits_parent_target_repo() -> None:
         goal="p",
     )
 
-    sup._handle_spawn_request(
+    sup._handle_job_requested(
         {
             "job_id": "job-parent",
-            "tasks": [{"goal": "child", "role": "worker"}],
+            "jobs": [{"role": "worker", "sub_goal": "child"}],
         }
     )
 

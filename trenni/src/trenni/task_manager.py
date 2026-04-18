@@ -18,7 +18,7 @@ from trenni.state import (
     JobState,
     TaskState,
     TrenniState,
-    _OBSERVATION_DIAGNOSTICS,
+    _ANALYZER_DIAGNOSTICS,
     add_job_to_state,
     apply,
     synthesize_job_terminal,
@@ -130,25 +130,25 @@ class TaskManager:
             self._pod_exit_times.pop(job_id, None)
             return
 
-        has_runtime_completed = "runtime.job.completed" in event_types
+        has_runtime_completed = "coordinator.job.completed" in event_types
         has_any_terminal = bool(
-            event_types & {"runtime.job.completed", "runtime.job.failed", "agent.job.failed"}
+            event_types & {"coordinator.job.completed", "coordinator.job.failed", "agent.job.failed"}
         )
 
         if has_runtime_completed and exit_code != 0:
-            self._emit("supervisor.coordinator_post_completion_crash", {
+            self._emit("supervisor.job.crashed", {
                 "job_id": job_id,
                 "pod_id": job.pod_id or "",
                 "exit_code": str(exit_code),
             })
             logger.warning(
                 f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
-                "after runtime.job.completed (post-success phase) — not "
+                "after coordinator.job.completed (post-success phase) — not "
                 "changing terminal state"
             )
         elif has_runtime_completed:
             logger.info(
-                f"Job {job_id[:8]}: coordinator exited cleanly after runtime.job.completed"
+                f"Job {job_id[:8]}: coordinator exited cleanly after coordinator.job.completed"
             )
         elif not has_any_terminal:
             self._emit("supervisor.job.failed", {
@@ -232,13 +232,15 @@ class TaskManager:
         if event_type in ("trigger.manual.received", "trigger.external.received"):
             self._handle_trigger(event)
 
-        elif event_type == "agent.job.spawn_request":
-            self._handle_spawn_request(event)
+        elif event_type == "agent.job.requested":
+            self._handle_job_requested(event)
+
+        elif event_type == "agent.task.requested":
+            self._handle_task_requested(event)
 
         elif (
             not replay
-            and event_type.startswith("observation.")
-            and event_type not in _OBSERVATION_DIAGNOSTICS
+            and event_type == "coordinator.analyzer.result"
         ):
             data: dict = event.get("data") or {}
             self._check_observation_threshold(data)
@@ -283,14 +285,49 @@ class TaskManager:
         )
         logger.info(f"Created Job {job_id[:8]} for Task {task_id[:8]} role={role!r}")
 
-    def _handle_spawn_request(self, event: dict) -> None:
-        """Create child Jobs from an agent.job.spawn_request event."""
+    def _handle_job_requested(self, event: dict) -> None:
+        """Create sibling Jobs under the same parent task (agent.job.requested)."""
         data, event_id = self._event_payload(event)
         parent_job_id = data.get("job_id", "")
         parent_job = self.state.jobs.get(parent_job_id)
-        tasks = data.get("tasks") or []
+        job_specs = data.get("jobs") or []
 
-        for index, task_spec in enumerate(tasks):
+        if not parent_job:
+            logger.warning(f"Parent job {parent_job_id[:8]} not found for job.requested")
+            return
+
+        task_id = parent_job.task_id
+        bundle_url = parent_job.bundle_url
+        target_repo = parent_job.target_repo
+
+        for index, job_spec in enumerate(job_specs):
+            role = job_spec.get("role", "worker")
+            sub_goal = job_spec.get("sub_goal", "")
+            goal = sub_goal or parent_job.goal
+            job_id = self._stable_id("job", "sibling", task_id, role, str(index))
+
+            add_job_to_state(
+                self.state,
+                job_id=job_id,
+                task_id=task_id,
+                role=role,
+                bundle_url=bundle_url,
+                target_repo=target_repo,
+                goal=goal,
+            )
+            logger.info(
+                f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
+                f"from {parent_job_id[:8]}"
+            )
+
+    def _handle_task_requested(self, event: dict) -> None:
+        """Create new Tasks with root Jobs (agent.task.requested)."""
+        data, event_id = self._event_payload(event)
+        parent_job_id = data.get("job_id", "")
+        parent_job = self.state.jobs.get(parent_job_id)
+        task_specs = data.get("tasks") or []
+
+        for index, task_spec in enumerate(task_specs):
             goal = task_spec.get("goal", "")
             role = task_spec.get("role", "worker")
             bundle_url = task_spec.get("bundle_url", "")
@@ -332,7 +369,7 @@ class TaskManager:
                 goal=goal,
             )
             logger.info(
-                f"Spawned Job {job_id[:8]} task={task_id[:8]} role={role!r} "
+                f"Spawned Task {task_id[:8]} Job {job_id[:8]} role={role!r} "
                 f"from {parent_job_id[:8]}"
             )
 

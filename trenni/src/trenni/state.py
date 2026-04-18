@@ -52,17 +52,17 @@ class TrenniState:
 # Events that signal a pod exited and need backfill check
 _TERMINAL_EVENTS = frozenset({
     "supervisor.job.failed",
-    "runtime.job.failed",
-    "runtime.job.completed",
+    "coordinator.job.failed",
+    "coordinator.job.completed",
     "agent.job.failed",
     "agent.job.completed",
 })
 
-# Observation diagnostic events (don't count toward accumulation threshold)
-_OBSERVATION_DIAGNOSTICS = frozenset({
-    "observation.analyzer_failed",
-    "observation.stage_timeout",
-    "supervisor.coordinator_post_completion_crash",
+# Analyzer diagnostic events (don't count toward accumulation threshold)
+_ANALYZER_DIAGNOSTICS = frozenset({
+    "coordinator.analyzer.failed",
+    "coordinator.stage.failed",
+    "supervisor.job.crashed",
 })
 
 
@@ -139,7 +139,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 state.jobs[job_id]._seen_events.add("supervisor.job.failed")
                 _apply_terminal_synthesis(state, job_id)
 
-        case "runtime.job.completed":
+        case "coordinator.job.completed":
             job_id = data.get("job_id", "")
             task_id = data.get("task_id", "")
             if job_id:
@@ -153,10 +153,10 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id].bundle_sha = data.get("bundle_sha")
-                state.jobs[job_id]._seen_events.add("runtime.job.completed")
+                state.jobs[job_id]._seen_events.add("coordinator.job.completed")
                 _apply_terminal_synthesis(state, job_id)
 
-        case "runtime.job.failed":
+        case "coordinator.job.failed":
             job_id = data.get("job_id", "")
             task_id = data.get("task_id", "")
             if job_id:
@@ -169,7 +169,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     target_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
-                state.jobs[job_id]._seen_events.add("runtime.job.failed")
+                state.jobs[job_id]._seen_events.add("coordinator.job.failed")
                 _apply_terminal_synthesis(state, job_id)
 
         case "agent.job.completed":
@@ -205,8 +205,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 _apply_terminal_synthesis(state, job_id)
 
         case _ if (
-            event_type.startswith("observation.")
-            and event_type not in _OBSERVATION_DIAGNOSTICS
+            event_type == "coordinator.analyzer.result"
         ):
             job_id = data.get("job_id", "")
             # Find bundle_url from job
@@ -243,11 +242,11 @@ def synthesize_job_terminal(seen_events: set[str]) -> tuple[str, str | None]:
     """
     if "supervisor.job.failed" in seen_events:
         return "failed", "supervisor"
-    if "runtime.job.failed" in seen_events:
+    if "coordinator.job.failed" in seen_events:
         return "failed", "finalize"
     if "agent.job.failed" in seen_events:
         return "failed", "agent"
-    if "runtime.job.completed" in seen_events and "agent.job.completed" in seen_events:
+    if "coordinator.job.completed" in seen_events and "agent.job.completed" in seen_events:
         return "completed", None
     return "indeterminate", None
 

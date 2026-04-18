@@ -42,7 +42,7 @@ def test_clean_exit_after_runtime_completed_does_not_emit_crash() -> None:
     sup, job_manager = _new_task_manager()
     _setup_job(sup)
 
-    event_types = {"agent.job.completed", "runtime.job.completed"}
+    event_types = {"agent.job.completed", "coordinator.job.completed"}
     sup.handle_backfill_result("job-1", event_types, 0)
 
     assert sup.drain_emissions() == []
@@ -53,12 +53,12 @@ def test_nonzero_exit_after_runtime_completed_emits_crash_diagnostic() -> None:
     sup, job_manager = _new_task_manager()
     _setup_job(sup)
 
-    event_types = {"agent.job.completed", "runtime.job.completed"}
+    event_types = {"agent.job.completed", "coordinator.job.completed"}
     sup.handle_backfill_result("job-1", event_types, 137)
 
     assert sup.drain_emissions() == [
         (
-            "supervisor.coordinator_post_completion_crash",
+            "supervisor.job.crashed",
             {"job_id": "job-1", "pod_id": "yoitsu-job-1", "exit_code": "137"},
         )
     ]

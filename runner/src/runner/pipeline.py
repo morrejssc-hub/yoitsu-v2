@@ -296,9 +296,11 @@ def _run_agent_loop(
 # ---------------------------------------------------------------------------
 
 def _emit_stage(emitter: TraceEmitter, job_id: str, from_: str, to: str) -> None:
-    emitter.emit_event("agent.stage.transition", job_id=job_id, data={
-        "from_stage": from_,
-        "to_stage": to,
+    # Per event-taxonomy.md §3.5 (Scheme A): runner emits coordinator.stage.*
+    # source = coordinator (logical归属), not agent (physical emitter)
+    emitter.emit_event("coordinator.stage.entered", job_id=job_id, data={
+        "job_id": job_id,
+        "stage": to,
     })
 
 

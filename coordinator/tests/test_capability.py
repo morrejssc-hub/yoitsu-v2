@@ -107,7 +107,7 @@ def test_capability_result_defaults() -> None:
 
 def test_capability_error() -> None:
     """CapabilityError should contain capability name, error, and events."""
-    events = [EventSpec(type="capability.failed", data={"job_id": "test"})]
+    events = [EventSpec(type="coordinator.capability.failed", data={"job_id": "test"})]
     exc = CapabilityError("test_cap", "Something failed", events)
     assert exc.capability_name == "test_cap"
     assert exc.error == "Something failed"
@@ -226,7 +226,7 @@ def test_run_capability_setup_raises_on_failure() -> None:
     # Should include the original events plus capability.failed
     assert len(exc_info.value.events) == 2
     assert exc_info.value.events[0].type == "capability.fail.attempted"
-    assert exc_info.value.events[1].type == "capability.failed"
+    assert exc_info.value.events[1].type == "coordinator.capability.failed"
     assert exc_info.value.events[1].data["capability_name"] == "fail_cap"
     assert exc_info.value.events[1].data["stage"] == "setup"
 
@@ -263,7 +263,7 @@ def test_run_capability_finalize_raises_on_failure() -> None:
 
     assert exc_info.value.capability_name == "fail_cap"
     assert exc_info.value.error == "Cleanup failed"
-    assert exc_info.value.events[1].type == "capability.failed"
+    assert exc_info.value.events[1].type == "coordinator.capability.failed"
     assert exc_info.value.events[1].data["stage"] == "finalize"
 
 
@@ -324,7 +324,7 @@ def test_run_capability_setup_handles_legacy_exceptions() -> None:
 
     assert exc_info.value.capability_name == "legacy_raise"
     assert exc_info.value.error == "Legacy error"
-    assert exc_info.value.events[0].type == "capability.failed"
+    assert exc_info.value.events[0].type == "coordinator.capability.failed"
     assert exc_info.value.events[0].data["stage"] == "setup"
 
 
@@ -399,7 +399,7 @@ def test_capability_failure_preserves_previous_events() -> None:
     assert len(exc_info.value.events) == 2
     assert exc_info.value.events[0].type == "cap1.started"
     assert exc_info.value.events[0].data == {"job_id": "job-123"}
-    assert exc_info.value.events[1].type == "capability.failed"
+    assert exc_info.value.events[1].type == "coordinator.capability.failed"
     assert exc_info.value.events[1].data["capability_name"] == "second"
     assert exc_info.value.events[1].data["stage"] == "setup"
 

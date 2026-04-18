@@ -63,7 +63,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
         },
         {
             "id": "evt-runtime-done",
-            "type": "runtime.job.completed",
+            "type": "coordinator.job.completed",
             "ts": "2026-01-01T00:00:03+00:00",
             "data": {
                 "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),

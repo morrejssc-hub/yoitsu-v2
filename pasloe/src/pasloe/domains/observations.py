@@ -1,9 +1,9 @@
-"""detail_observations — domain detail for observation.* events.
+"""detail_observations — domain detail for coordinator.analyzer.* events.
 
-Successful observation results remain idempotent per
+Successful analyzer results remain idempotent per
 ``(job_id, analyzer_name, state)``. Diagnostic events such as
-``observation.analyzer_failed`` therefore do not block a later successful
-``observation.<analyzer_name>`` event for the same analyzer.
+``coordinator.analyzer.failed`` therefore do not block a later successful
+``coordinator.analyzer.result`` event for the same analyzer.
 """
 
 from __future__ import annotations
@@ -42,7 +42,8 @@ class ObservationDetail(EventDetailBase):
     @classmethod
     def from_event(cls, event_id: str, event_type: str, data: dict[str, Any]) -> "ObservationDetail":
         state = event_type.rsplit(".", 1)[-1]
-        analyzer_name = data.get("analyzer_name") or state
+        # For coordinator.analyzer.result/failed, use data.name as analyzer_name
+        analyzer_name = data.get("name") or data.get("analyzer_name") or state
         return cls(
             event_id=event_id,
             job_id=data.get("job_id") or None,
