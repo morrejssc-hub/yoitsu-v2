@@ -6,6 +6,7 @@ SDK version fragility and works wherever `podman` is in PATH.
 
 from __future__ import annotations
 
+import secrets
 import subprocess
 import threading
 import time
@@ -41,13 +42,35 @@ class PodManager:
         self._trenni_url = trenni_url
         self._coordinator_image = coordinator_image
         self._agent_image = agent_image
+        # Per-pod bearer tokens. Coordinator receives its token via POD_TOKEN
+        # env; container_api uses resolve_pod_by_token() for inbound auth.
+        # In-memory only — Trenni crash means all pods die anyway.
+        self._token_to_pod: dict[str, str] = {}
+        self._pod_to_token: dict[str, str] = {}
 
-    def create_pod(self, pod_id: str) -> None:
-        """Create a named Podman pod with host network."""
+    def create_pod(self, pod_id: str) -> str:
+        """Create a named Podman pod with host network. Returns the pod token."""
         _run(["pod", "create", "--name", pod_id, "--network", "host"])
         for vol in self._pod_volumes(pod_id):
             _run(["volume", "create", vol], check=False)
+        token = self._issue_pod_token(pod_id)
         logger.info(f"Created pod: {pod_id}")
+        return token
+
+    def _issue_pod_token(self, pod_id: str) -> str:
+        token = secrets.token_urlsafe(32)
+        self._token_to_pod[token] = pod_id
+        self._pod_to_token[pod_id] = token
+        return token
+
+    def _revoke_pod_token(self, pod_id: str) -> None:
+        token = self._pod_to_token.pop(pod_id, None)
+        if token is not None:
+            self._token_to_pod.pop(token, None)
+
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        """Reverse-lookup the pod_id for a bearer token. None on miss."""
+        return self._token_to_pod.get(token)
 
     def start_coordinator(self, pod_id: str, job: JobState) -> str:
         """Start the Coordinator container inside pod. Returns container name."""
@@ -149,6 +172,7 @@ class PodManager:
         """Stop and remove the pod and its containers."""
         _run(["pod", "stop", pod_id, "--time", "10"], check=False)
         _run(["pod", "rm", "-f", pod_id], check=False)
+        self._revoke_pod_token(pod_id)
         logger.info(f"Destroyed pod: {pod_id}")
 
     def _coordinator_env(
@@ -158,6 +182,11 @@ class PodManager:
         pod_id: str | None = None,
     ) -> dict[str, str]:
         import os
+        resolved_pod_id = pod_id or job.pod_id or ""
+        # POD_TOKEN is the auth credential the Coordinator presents back
+        # to Trenni's container API. POD_ID is kept only for log/diagnostic
+        # readability — it's not a secret and not accepted as auth.
+        token = self._pod_to_token.get(resolved_pod_id, "")
         env = {
             "BUNDLE_REPO": job.bundle_url,
             "TARGET_REPO": job.target_repo or job.bundle_url,
@@ -167,7 +196,8 @@ class PodManager:
             "GOAL": job.goal,
             "PASLOE_URL": self._pasloe_url,
             "TRENNI_API_URL": self._trenni_url,
-            "POD_ID": pod_id or job.pod_id or "",
+            "POD_ID": resolved_pod_id,
+            "POD_TOKEN": token,
             "AGENT_IMAGE": self._agent_image,
         }
         for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "GIT_TOKEN"):

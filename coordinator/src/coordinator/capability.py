@@ -36,13 +36,18 @@ def run_capability_setup(
     *,
     job_id: str,
     trenni_url: str,
-    pod_id: str,
+    pod_token: str,
 ) -> None:
-    """Call setup() on each capability. Raises on first failure."""
+    """Call setup() on each capability. Raises on first failure.
+
+    Capabilities receive pod_token (the bearer credential issued by Trenni
+    at pod creation) rather than pod_id, since pod_id is no longer part of
+    Trenni's container API URLs.
+    """
     for cap in caps:
         name = getattr(cap, "__name__", "?")
         logger.info(f"Running capability setup: {name}")
-        cap.setup(job_id=job_id, trenni_url=trenni_url, pod_id=pod_id)
+        cap.setup(job_id=job_id, trenni_url=trenni_url, pod_token=pod_token)
 
 
 def run_capability_finalize(caps: list[ModuleType], *, job_id: str) -> None:

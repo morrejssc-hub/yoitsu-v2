@@ -50,6 +50,7 @@ class CoordinatorConfig(BaseSettings):
     pasloe_url: str = ""
     trenni_api_url: str = "http://127.0.0.1:9090"
     pod_id: str = ""
+    pod_token: str = ""
     agent_image: str = "localhost/yoitsu-v2-runner:dev"
     job_timeout_seconds: int = 28800
 
@@ -277,23 +278,30 @@ def main() -> None:
                     logger.warning(f"S3 download failed for {name!r}: {exc}")
 
         # Load + run capabilities setup
+        # Resolve runtime values with fallback and fail-fast if either is missing.
+        cfg.trenni_api_url = _resolve_trenni_api_url(cfg)
+        cfg.pod_id = _resolve_pod_id(cfg)
+        cfg.pod_token = (cfg.pod_token or os.environ.get("POD_TOKEN", "")).strip()
+        if not cfg.pod_id:
+            raise RuntimeError(
+                "POD_ID is required in Phase 1+ coordinator mode. "
+                "Provide POD_ID or run inside '<pod_id>-coordinator' hostname context."
+            )
+        if not cfg.pod_token:
+            raise RuntimeError(
+                "POD_TOKEN is required in Phase 1+ coordinator mode. "
+                "Trenni issues this token at pod creation; missing it means "
+                "the Coordinator was not launched by Trenni."
+            )
+
         cap_names = bundle_yaml.environment.capabilities
         if cap_names:
             caps = load_capabilities(bundle_path, cap_names)
             run_capability_setup(
                 caps,
                 job_id=cfg.job_id,
-                trenni_url=_resolve_trenni_api_url(cfg),
-                pod_id=_resolve_pod_id(cfg),
-            )
-
-        # Resolve runtime values with fallback and fail-fast if pod_id is missing.
-        cfg.trenni_api_url = _resolve_trenni_api_url(cfg)
-        cfg.pod_id = _resolve_pod_id(cfg)
-        if not cfg.pod_id:
-            raise RuntimeError(
-                "POD_ID is required in Phase 1+ coordinator mode. "
-                "Provide POD_ID or run inside '<pod_id>-coordinator' hostname context."
+                trenni_url=cfg.trenni_api_url,
+                pod_token=cfg.pod_token,
             )
 
         # ----------------------------------------------------------------
@@ -308,9 +316,8 @@ def main() -> None:
         agent_env = _build_agent_env(cfg, bundle_sha)
         agent_volumes, agent_command = _build_agent_launch(cfg)
 
-        with TrenniContainerClient(cfg.trenni_api_url) as trenni:
+        with TrenniContainerClient(cfg.trenni_api_url, pod_token=cfg.pod_token) as trenni:
             trenni.start_container(
-                cfg.pod_id,
                 name="agent",
                 image=cfg.agent_image,
                 env=agent_env,

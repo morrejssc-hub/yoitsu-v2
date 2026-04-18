@@ -3,8 +3,10 @@
 Called by Coordinator containers to dynamically start/stop/inspect
 other containers (Agent, Sidecar) within their Pod.
 
-Phase 1: mechanical proxy to PodManager with basic existence checks.
-Phase 2: adds image allowlist enforcement from bundle envelope.
+Authn model: each pod is issued a random bearer token at create time
+(see PodManager._issue_pod_token). Coordinator presents it via the
+Authorization header; the dependency below reverse-resolves it to
+pod_id, so pod_id never appears in request URLs.
 """
 
 from __future__ import annotations
@@ -12,20 +14,33 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 # Injected at startup by main.py
 _pod_manager = None
 _supervisor_state = None
 
-app = FastAPI(title="Trenni Container API", version="1.0")
+app = FastAPI(title="Trenni Container API", version="2.0")
 
 
 def init(pod_manager: Any, supervisor_state: Any) -> None:
     global _pod_manager, _supervisor_state
     _pod_manager = pod_manager
     _supervisor_state = supervisor_state
+
+
+def require_pod(authorization: str | None = Header(default=None)) -> str:
+    """Dependency: resolve Bearer token to pod_id, raise 401 on miss."""
+    if _pod_manager is None:
+        raise HTTPException(503, "Container API not initialized")
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "Missing Bearer token")
+    token = authorization.split(" ", 1)[1].strip()
+    pod_id = _pod_manager.resolve_pod_by_token(token)
+    if pod_id is None:
+        raise HTTPException(401, "Invalid or expired pod token")
+    return pod_id
 
 
 class StartContainerRequest(BaseModel):
@@ -46,13 +61,12 @@ class ContainerStatusResponse(BaseModel):
     exit_code: int | None = None
 
 
-@app.post("/pods/{pod_id}/containers", response_model=StartContainerResponse, status_code=201)
-async def start_container(pod_id: str, body: StartContainerRequest) -> StartContainerResponse:
-    """Start a container in the named pod."""
-    if _pod_manager is None:
-        raise HTTPException(503, "Container API not initialized")
-
-    # Phase 2: enforce image allowlist from bundle envelope
+@app.post("/containers", response_model=StartContainerResponse, status_code=201)
+async def start_container(
+    body: StartContainerRequest,
+    pod_id: str = Depends(require_pod),
+) -> StartContainerResponse:
+    """Start a container in the caller's pod (resolved from bearer token)."""
     _check_image_allowed(pod_id, body.image)
 
     try:
@@ -71,10 +85,11 @@ async def start_container(pod_id: str, body: StartContainerRequest) -> StartCont
     return StartContainerResponse(container_id=container_id)
 
 
-@app.delete("/pods/{pod_id}/containers/{container_id}", status_code=200)
-async def stop_container(pod_id: str, container_id: str) -> dict:
-    if _pod_manager is None:
-        raise HTTPException(503, "Container API not initialized")
+@app.delete("/containers/{container_id}", status_code=200)
+async def stop_container(
+    container_id: str,
+    pod_id: str = Depends(require_pod),
+) -> dict:
     try:
         _pod_manager.stop_container(pod_id, container_id)
     except Exception as exc:
@@ -82,10 +97,11 @@ async def stop_container(pod_id: str, container_id: str) -> dict:
     return {"ok": True}
 
 
-@app.get("/pods/{pod_id}/containers/{container_id}", response_model=ContainerStatusResponse)
-async def get_container_status(pod_id: str, container_id: str) -> ContainerStatusResponse:
-    if _pod_manager is None:
-        raise HTTPException(503, "Container API not initialized")
+@app.get("/containers/{container_id}", response_model=ContainerStatusResponse)
+async def get_container_status(
+    container_id: str,
+    pod_id: str = Depends(require_pod),
+) -> ContainerStatusResponse:
     status = _pod_manager.get_container_status(pod_id, container_id)
     return ContainerStatusResponse(
         state=status.get("state", "unknown"),
@@ -95,14 +111,12 @@ async def get_container_status(pod_id: str, container_id: str) -> ContainerStatu
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    """Health check endpoint."""
+    """Health check endpoint (unauthenticated)."""
     return {"status": "ok"}
 
 
-@app.get("/pods/{pod_id}")
-async def get_pod_status(pod_id: str) -> dict:
-    if _pod_manager is None:
-        raise HTTPException(503, "Container API not initialized")
+@app.get("/pod")
+async def get_pod_status(pod_id: str = Depends(require_pod)) -> dict:
     return {"pod_id": pod_id, "state": "running"}
 
 

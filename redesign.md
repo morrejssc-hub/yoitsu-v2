@@ -311,10 +311,12 @@ while running:
 **容器原语 API**（供 Coordinator 调用）：
 
 ```
-POST /pods/{pod_id}/containers           {image, env, volumes}  → container_id
-DELETE /pods/{pod_id}/containers/{cid}
-GET  /pods/{pod_id}/containers/{cid}                            → running | exited(code) | ...
+POST /containers           {name, image, env, volumes, ports, command}  → container_id
+DELETE /containers/{cid}
+GET  /containers/{cid}                                                  → running | exited(code) | ...
 ```
+
+调用方通过 `Authorization: Bearer <pod_token>` header 标识所属 Pod，pod_token 由 Trenni 在 Pod 创建时随机签发并以 `POD_TOKEN` env 注入 Coordinator；Trenni 反查 token → pod_id 后再放行。pod_id 不出现在 URL 或请求体中。
 
 此 API 是纯机械的——不含任何 bundle 语义。它是对 Podman API 的受控代理，按 bundle.yaml 的 envelope 白名单限制 Coordinator 可拉起的镜像范围。详细约束见 §6.4。
 
@@ -686,22 +688,28 @@ Trenni (宿主)                         Pod 内部
 Trenni 暴露的容器管理接口。**这是动态 Pod 组成的核心机制**——Trenni 不预先知道 Pod 内有哪些 sidecar，Pod 创建时仅启动 Coordinator；其余容器（sidecar、Agent）全部由 Coordinator 在 capability setup 阶段通过此 API 动态拉起。API 本身是纯机械操作，不含 bundle 语义。
 
 ```
-POST   /pods/{pod_id}/containers
-  Request:  {name, image, env, volumes, ports}
+POST   /containers
+  Headers:  Authorization: Bearer <pod_token>
+  Request:  {name, image, env, volumes, ports, command}
   Response: {container_id}
 
-DELETE /pods/{pod_id}/containers/{container_id}
+DELETE /containers/{container_id}
+  Headers:  Authorization: Bearer <pod_token>
   Response: {ok}
 
-GET    /pods/{pod_id}/containers/{container_id}
+GET    /containers/{container_id}
+  Headers:  Authorization: Bearer <pod_token>
   Response: {state: "running"|"exited", exit_code?}
 
-GET    /pods/{pod_id}
-  Response: {state, containers: [...]}
+GET    /pod
+  Headers:  Authorization: Bearer <pod_token>
+  Response: {pod_id, state, containers: [...]}
 ```
 
 **安全约束**：
-- 只能操作调用者所在的 Pod（通过 pod_id 鉴权）
+- 调用者通过 `pod_token` 鉴权——Trenni 在 Pod 创建时签发随机 token（`secrets.token_urlsafe(32)`），通过 `POD_TOKEN` env 注入 Coordinator；Trenni 反查 token → pod_id 后只允许操作该 Pod 的资源
+- pod_id 不再出现在 URL 或请求体中（pod_id 在 events 流里满天飞，不是 secret，不能用作鉴权）
+- token 仅存活在 Trenni 内存中——Pod 销毁时即时撤销，Trenni 重启时所有 token 失效（届时所有 Pod 也都没了，符合预期）
 - 可启动的 image 范围由 bundle.yaml 的 `environment.envelope.allowed_images` 白名单决定；Trenni 在 start 时按此校验
 - 资源上限（cpu/memory）同样由 envelope 约束
 

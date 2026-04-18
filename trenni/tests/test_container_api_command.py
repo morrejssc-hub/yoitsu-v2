@@ -1,12 +1,18 @@
 import asyncio
 from types import SimpleNamespace
 
+from fastapi import HTTPException
+
 from trenni import container_api
 
 
 class _FakePodManager:
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        self.tokens = {"valid-token": "pod-1"}
+
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        return self.tokens.get(token)
 
     def start_container_in_pod(
         self,
@@ -33,10 +39,8 @@ class _FakePodManager:
         return "container-1"
 
 
-def test_start_container_passes_command_to_pod_manager() -> None:
-    fake = _FakePodManager()
-    container_api.init(fake, SimpleNamespace(jobs={}))
-    body = container_api.StartContainerRequest(
+def _body() -> container_api.StartContainerRequest:
+    return container_api.StartContainerRequest(
         name="agent",
         image="localhost/runner:dev",
         env={"A": "1"},
@@ -45,8 +49,41 @@ def test_start_container_passes_command_to_pod_manager() -> None:
         ports=[],
     )
 
-    resp = asyncio.run(container_api.start_container("pod-1", body))
+
+def test_start_container_passes_command_to_pod_manager() -> None:
+    fake = _FakePodManager()
+    container_api.init(fake, SimpleNamespace(jobs={}))
+
+    pod_id = container_api.require_pod(authorization="Bearer valid-token")
+    resp = asyncio.run(container_api.start_container(_body(), pod_id=pod_id))
 
     assert resp.container_id == "container-1"
     assert fake.calls
-    assert fake.calls[0]["command"] == body.command
+    assert fake.calls[0]["pod_id"] == "pod-1"
+    assert fake.calls[0]["command"] == _body().command
+
+
+def test_require_pod_rejects_missing_token() -> None:
+    fake = _FakePodManager()
+    container_api.init(fake, SimpleNamespace(jobs={}))
+
+    raised = None
+    try:
+        container_api.require_pod(authorization=None)
+    except HTTPException as exc:
+        raised = exc
+    assert raised is not None
+    assert raised.status_code == 401
+
+
+def test_require_pod_rejects_unknown_token() -> None:
+    fake = _FakePodManager()
+    container_api.init(fake, SimpleNamespace(jobs={}))
+
+    raised = None
+    try:
+        container_api.require_pod(authorization="Bearer wrong-token")
+    except HTTPException as exc:
+        raised = exc
+    assert raised is not None
+    assert raised.status_code == 401
