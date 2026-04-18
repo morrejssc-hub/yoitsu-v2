@@ -161,6 +161,8 @@ coordinator 侧：
 - 现有 bundle yaml 需要迁移增加 `git` 到 capabilities 列表。
 - 若 bundle 声明了 target 但没声明 git capability，需要 fail-fast 明确报错。
 
+**capability 模块位置**: bundle 内，禁止 coordinator 代码树内登记。所有 capability 必须随 bundle SHA 版本化，避免隐式升级导致的 drift。Coordinator 不提供任何 "built-in" capability registry。
+
 ---
 
 ## 3. 执行顺序建议

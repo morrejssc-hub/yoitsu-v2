@@ -77,29 +77,15 @@ class CapabilityError(RuntimeError):
 
 
 def load_capabilities(bundle_path: Path, names: list[str]) -> list[ModuleType]:
-    """Load capability modules. Returns list in order.
+    """Load capability modules from bundle/capabilities/. Returns list in order.
 
-    First checks if a capability is a built-in (provided by coordinator).
-    If not, loads from bundle/capabilities/<name>.py.
+    All capabilities are loaded from the bundle, ensuring they are versioned
+    together with the bundle SHA. Coordinator does NOT provide any built-in
+    capabilities to avoid implicit version drift.
     """
-    from coordinator.builtin_capabilities import get_builtin_capability
-
     caps_dir = bundle_path / "capabilities"
     modules = []
     for name in names:
-        # Check for built-in capability first
-        builtin = get_builtin_capability(name)
-        if builtin is not None:
-            # Verify it has setup/finalize
-            if not hasattr(builtin, "setup") or not hasattr(builtin, "finalize"):
-                raise AttributeError(
-                    f"Built-in capability {name!r} must expose setup() and finalize()"
-                )
-            modules.append(builtin)
-            logger.debug(f"Loaded built-in capability: {name}")
-            continue
-
-        # Load from bundle/capabilities/<name>.py
         cap_file = caps_dir / f"{name}.py"
         if not cap_file.exists():
             raise FileNotFoundError(
