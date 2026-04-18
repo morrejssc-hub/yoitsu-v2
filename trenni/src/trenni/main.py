@@ -9,6 +9,7 @@ import uvicorn
 from loguru import logger
 
 from trenni.container_api import app, init as init_container_api
+from trenni.control_plane import ControlPlane
 from trenni.job_manager import JobManager
 from trenni.settings import TrenniSettings
 from trenni.task_manager import TaskManager
@@ -36,12 +37,13 @@ def main() -> None:
     )
 
     task_manager = TaskManager(settings, job_manager)
+    control_plane = ControlPlane(settings, task_manager)
 
     # Wire the container API to the live state and job manager.
     init_container_api(job_manager, task_manager.state)
 
-    # Run the task manager in a background thread.
-    t = threading.Thread(target=task_manager.run, daemon=True, name="task_manager")
+    # Run the control plane in a background thread.
+    t = threading.Thread(target=control_plane.run, daemon=True, name="control_plane")
     t.start()
 
     logger.info(f"Trenni Container API listening on {settings.api_host}:{settings.api_port}")

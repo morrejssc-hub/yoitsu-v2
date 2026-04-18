@@ -1,8 +1,8 @@
-"""Trenni event consumer + scheduling engine.
+"""Trenni task + job scheduling engine.
 
-Runs in a background thread. Polls Pasloe for new events, applies them
-to TrenniState, hands ready Jobs off to the JobManager, and performs
-supervisor terminal-state backfill once a pod exits.
+Owns task/job state and business logic. Has no knowledge of Pasloe — all
+event I/O is done by ControlPlane, which calls into this layer and drains
+the pending emissions queue after each operation.
 """
 
 from __future__ import annotations
@@ -11,8 +11,6 @@ import time
 import uuid
 
 from loguru import logger
-
-from yoitsu_contracts.client import PasloeClient
 
 from trenni.job_manager import JobManager
 from trenni.settings import TrenniSettings
@@ -30,10 +28,9 @@ from trenni.state import (
 class TaskManager:
     def __init__(self, settings: TrenniSettings, job_manager: JobManager) -> None:
         self._settings = settings
-        self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
         self._jobs = job_manager
         self.state = TrenniState()
-        # task IDs for which orchestrator.task.created has been emitted to Pasloe
+        # task IDs for which orchestrator.task.created has been emitted
         self._emitted_task_events: set[str] = set()
         # task IDs for which orchestrator.task.completed/failed has been emitted
         self._emitted_task_terminals: set[str] = set()
@@ -41,18 +38,36 @@ class TaskManager:
         self._pod_exit_times: dict[str, tuple[float, int]] = {}
         # bundle_url → BundleObservation config cache
         self._bundle_observation_config: dict[str, dict] = {}
+        # Events queued for ControlPlane to emit to Pasloe
+        self._pending_emissions: list[tuple[str, dict]] = []
+        # Set to True during replay to suppress all Pasloe emissions
+        self._suppress_emit: bool = False
 
     # ------------------------------------------------------------------
-    # Public API
+    # Emission interface — ControlPlane drains this after each call
     # ------------------------------------------------------------------
 
-    def rebuild_state(self) -> None:
-        """Full replay from the beginning of the event log (crash recovery)."""
-        logger.info("Rebuilding state from event log…")
-        cursor = None
-        count = 0
-        while True:
-            events, cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
+    def _emit(self, event_type: str, data: dict) -> None:
+        if not self._suppress_emit:
+            self._pending_emissions.append((event_type, data))
+
+    def drain_emissions(self) -> list[tuple[str, dict]]:
+        out = self._pending_emissions[:]
+        self._pending_emissions.clear()
+        return out
+
+    def _requeue_emissions(self, emissions: list[tuple[str, dict]]) -> None:
+        """Prepend unsent emissions back to the queue (called by ControlPlane on failure)."""
+        self._pending_emissions[:0] = emissions
+
+    # ------------------------------------------------------------------
+    # Replay — called by ControlPlane during state rebuild (no side effects)
+    # ------------------------------------------------------------------
+
+    def replay(self, events: list[dict]) -> None:
+        """Apply historical events to rebuild state. Suppresses all emissions."""
+        self._suppress_emit = True
+        try:
             for event in events:
                 apply(self.state, event)
                 etype = event.get("type", "")
@@ -65,42 +80,153 @@ class TaskManager:
                     if tid:
                         self._emitted_task_terminals.add(tid)
                 self._dispatch(event, replay=True)
-            count += len(events)
-            if not cursor:
-                break
-        logger.info(
-            f"State rebuilt: {len(self.state.tasks)} tasks, "
-            f"{len(self.state.jobs)} jobs, {count} events replayed"
-        )
-
-    def run(self) -> None:
-        """Main event loop. Blocks forever."""
-        self.rebuild_state()
-        self._pasloe.register_source(metadata={"component": "trenni"})
-        logger.info("Trenni TaskManager running")
-
-        while True:
-            try:
-                self._tick()
-            except Exception as exc:
-                logger.error(f"TaskManager tick error: {exc}")
-            time.sleep(self._settings.poll_interval_seconds)
+        finally:
+            self._suppress_emit = False
 
     # ------------------------------------------------------------------
-    # Internal
+    # Live processing — called by ControlPlane each tick
     # ------------------------------------------------------------------
 
-    def _tick(self) -> None:
-        events, _ = self._pasloe.poll_events(cursor=self.state.cursor)
+    def process_events(self, events: list[dict]) -> None:
+        """Apply new events and dispatch side effects."""
         for event in events:
             apply(self.state, event)
             self._dispatch(event, replay=False)
-        self._launch_ready_jobs()
-        self._backfill_supervisor_terminals()
-        self._emit_pending_task_terminals()
+
+    # ------------------------------------------------------------------
+    # Job scheduling — called by ControlPlane each tick
+    # ------------------------------------------------------------------
+
+    def launch_ready_jobs(self) -> None:
+        """Launch all pending jobs. Queues supervisor events for emission."""
+        for job in list(self.state.jobs.values()):
+            if job.status == "pending":
+                self._launch_job(job)
+
+    # ------------------------------------------------------------------
+    # Backfill — called by ControlPlane; Pasloe queries stay in ControlPlane
+    # ------------------------------------------------------------------
+
+    def pending_backfill_jobs(self, now: float, window: float) -> list[tuple[str, str, int]]:
+        """Return (job_id, pod_id, exit_code) for jobs past the backfill window."""
+        result = []
+        for job_id, (exit_time, exit_code) in list(self._pod_exit_times.items()):
+            if now - exit_time >= window:
+                job = self.state.jobs.get(job_id)
+                pod_id = job.pod_id if job else ""
+                result.append((job_id, pod_id, exit_code))
+        return result
+
+    def handle_backfill_result(
+        self, job_id: str, event_types: set[str], exit_code: int
+    ) -> None:
+        """Process a completed backfill window for one job.
+
+        ControlPlane queries Pasloe for job events and passes the type-set here.
+        Queues any supervisor events for emission and destroys the pod.
+        """
+        job = self.state.jobs.get(job_id)
+        if job is None:
+            self._pod_exit_times.pop(job_id, None)
+            return
+
+        has_runtime_completed = "runtime.job.completed" in event_types
+        has_any_terminal = bool(
+            event_types & {"runtime.job.completed", "runtime.job.failed", "agent.job.failed"}
+        )
+
+        if has_runtime_completed and exit_code != 0:
+            self._emit("supervisor.coordinator_post_completion_crash", {
+                "job_id": job_id,
+                "pod_id": job.pod_id or "",
+                "exit_code": str(exit_code),
+            })
+            logger.warning(
+                f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
+                "after runtime.job.completed (post-success phase) — not "
+                "changing terminal state"
+            )
+        elif has_runtime_completed:
+            logger.info(
+                f"Job {job_id[:8]}: coordinator exited cleanly after runtime.job.completed"
+            )
+        elif not has_any_terminal:
+            self._emit("supervisor.job.failed", {
+                "job_id": job_id,
+                "pod_id": job.pod_id or "",
+                "reason": f"pod_exited_without_terminal_event:exit_code={exit_code}",
+            })
+            logger.error(
+                f"Job {job_id[:8]}: pod exited with code {exit_code} without "
+                "terminal event → supervisor.job.failed"
+            )
+
+        if job.pod_id:
+            try:
+                self._jobs.destroy_job(job.pod_id)
+            except Exception as exc:
+                logger.warning(f"Failed to destroy pod {job.pod_id}: {exc}")
+
+        self._pod_exit_times.pop(job_id, None)
+
+    # ------------------------------------------------------------------
+    # Task creation recovery — called by ControlPlane after rebuild_state
+    # ------------------------------------------------------------------
+
+    def emit_pending_task_creations(self) -> None:
+        """Re-emit orchestrator.task.created for tasks missing from the event log.
+
+        This closes the crash window where Trenni consumed a trigger but crashed
+        before _drain() persisted the queued task.created to Pasloe. During
+        replay, _suppress_emit prevents _handle_trigger from adding the task_id
+        to _emitted_task_events, so any task built from an unconfirmed trigger
+        will have its event re-emitted here with trigger='recovery'.
+        """
+        for task_id, task in self.state.tasks.items():
+            if task_id in self._emitted_task_events:
+                continue
+            self._emit("orchestrator.task.created", {
+                "task_id": task_id,
+                "goal": task.goal,
+                "bundle": task.bundle_url,
+                "trigger": "recovery",
+            })
+            self._emitted_task_events.add(task_id)
+            logger.info(f"Recovered missing task.created for task {task_id[:8]}")
+
+    # ------------------------------------------------------------------
+    # Task terminals — called by ControlPlane each tick
+    # ------------------------------------------------------------------
+
+    def emit_pending_task_terminals(self) -> None:
+        """Queue orchestrator.task.completed/failed for newly terminal tasks."""
+        for task_id, task in self.state.tasks.items():
+            if task.status not in ("completed", "failed"):
+                continue
+            if task_id in self._emitted_task_terminals:
+                continue
+            event_type = f"orchestrator.task.{task.status}"
+            self._emit(event_type, {
+                "task_id": task_id,
+                "goal": task.goal,
+                "bundle": task.bundle_url,
+            })
+            self._emitted_task_terminals.add(task_id)
+            logger.info(f"Task {task_id[:8]} → {event_type}")
+
+    # ------------------------------------------------------------------
+    # Pod exit callback — JobManager background thread calls this
+    # ------------------------------------------------------------------
+
+    def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
+        logger.info(f"Pod {pod_id} exited (job={job_id[:8]}, code={exit_code})")
+        self._pod_exit_times[job_id] = (time.monotonic(), exit_code)
+
+    # ------------------------------------------------------------------
+    # Internal dispatch
+    # ------------------------------------------------------------------
 
     def _dispatch(self, event: dict, *, replay: bool) -> None:
-        """Handle side effects for specific event types."""
         event_type: str = event.get("type", "")
 
         if event_type in ("trigger.manual.received", "trigger.external.received"):
@@ -128,22 +254,20 @@ class TaskManager:
         goal = data.get("goal", "")
         role = data.get("role", "worker")
 
-        # Emit task created (idempotent: apply() already populated state.tasks,
-        # so check _emitted_task_events instead)
         if task_id not in self._emitted_task_events:
-            self._pasloe.append_event("orchestrator.task.created", data={
+            self._emit("orchestrator.task.created", {
                 "task_id": task_id,
                 "goal": goal,
                 "bundle": bundle_url,
                 "trigger": "manual",
             })
-            self._emitted_task_events.add(task_id)
+            if not self._suppress_emit:
+                self._emitted_task_events.add(task_id)
             if task_id not in self.state.tasks:
                 self.state.tasks[task_id] = TaskState(
                     task_id=task_id, goal=goal, bundle_url=bundle_url
                 )
 
-        # Idempotent: skip if task already has jobs
         if self.state.tasks[task_id].jobs:
             return
 
@@ -179,26 +303,20 @@ class TaskManager:
                 target_repo = bundle_url
 
             task_id = task_spec.get("task_id") or self._stable_id(
-                "task",
-                "spawn",
-                event_id,
-                str(index),
-                parent_job_id,
-                goal,
-                role,
-                bundle_url,
-                target_repo,
+                "task", "spawn", event_id, str(index),
+                parent_job_id, goal, role, bundle_url, target_repo,
             )
             job_id = self._stable_id("job", "spawn", task_id, role)
 
             if task_id not in self._emitted_task_events:
-                self._pasloe.append_event("orchestrator.task.created", data={
+                self._emit("orchestrator.task.created", {
                     "task_id": task_id,
                     "goal": goal,
                     "bundle": bundle_url,
                     "trigger": f"spawn_from_{parent_job_id[:8]}",
                 })
-                self._emitted_task_events.add(task_id)
+                if not self._suppress_emit:
+                    self._emitted_task_events.add(task_id)
                 if task_id not in self.state.tasks:
                     self.state.tasks[task_id] = TaskState(
                         task_id=task_id, goal=goal, bundle_url=bundle_url
@@ -219,27 +337,18 @@ class TaskManager:
             )
 
     def _get_observation_thresholds(self, bundle_url: str) -> tuple[int, int]:
-        """Get observation accumulate threshold and cooldown (seconds) from bundle.
-
-        Returns (accumulate, cooldown_seconds). Uses defaults if bundle.yaml unavailable.
-        """
-        # Check cache first
         if bundle_url in self._bundle_observation_config:
             cfg = self._bundle_observation_config[bundle_url]
             return cfg.get("accumulate", 20), cfg.get("cooldown_seconds", 30 * 60)
 
-        # Default thresholds
         default_accumulate = 20
-        default_cooldown = 30 * 60  # 30 minutes
+        default_cooldown = 30 * 60
 
-        # Try to fetch bundle.yaml from GitHub raw URL
         import urllib.request
         import yaml
 
         raw_url = None
         if bundle_url.startswith("https://github.com/"):
-            # Convert https://github.com/org/repo.git to raw URL
-            # Pattern: https://raw.githubusercontent.com/org/repo/main/bundle.yaml
             parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
             if len(parts) >= 2:
                 org, repo = parts[0], parts[1]
@@ -258,13 +367,14 @@ class TaskManager:
                     "accumulate": accumulate,
                     "cooldown_seconds": cooldown_seconds,
                 }
-                logger.info(f"Cached observation config for {bundle_url}: "
-                            f"accumulate={accumulate}, cooldown={cooldown_minutes}min")
+                logger.info(
+                    f"Cached observation config for {bundle_url}: "
+                    f"accumulate={accumulate}, cooldown={cooldown_minutes}min"
+                )
                 return accumulate, cooldown_seconds
             except Exception as exc:
                 logger.warning(f"Could not fetch bundle.yaml from {raw_url}: {exc}")
 
-        # Fallback to defaults
         self._bundle_observation_config[bundle_url] = {
             "accumulate": default_accumulate,
             "cooldown_seconds": default_cooldown,
@@ -272,7 +382,6 @@ class TaskManager:
         return default_accumulate, default_cooldown
 
     def _check_observation_threshold(self, data: dict) -> None:
-        """Spawn a Review Task if observation accumulation threshold is reached."""
         job_id = data.get("job_id", "")
         job = self.state.jobs.get(job_id)
         if not job:
@@ -283,8 +392,6 @@ class TaskManager:
 
         count = self.state.bundle_observations.get(bundle_url, 0)
         last_review = self.state.bundle_last_review.get(bundle_url, 0.0)
-
-        # Read thresholds from bundle config
         accumulate_threshold, cooldown_seconds = self._get_observation_thresholds(bundle_url)
 
         if count >= accumulate_threshold and time.monotonic() - last_review > cooldown_seconds:
@@ -293,11 +400,19 @@ class TaskManager:
             self.state.bundle_last_review[bundle_url] = time.monotonic()
 
     def _spawn_review_task(self, bundle_url: str) -> None:
+        # TODO(event-sourcing): bundle_observations reset and bundle_last_review update
+        # are direct in-memory mutations not backed by a Pasloe event. If the process
+        # crashes after _spawn_review_task() but before _drain() persists the queued
+        # orchestrator.task.created, the review task is silently lost. The system
+        # self-heals on the next incoming observation event (bundle_observations stays
+        # above threshold and bundle_last_review rebuilds to 0.0), but there is a gap
+        # window. Proper fix: emit supervisor.observation_review.spawned and handle it
+        # in state.py apply() to make the reset fully event-sourced.
         task_id = str(uuid.uuid4())
         job_id = str(uuid.uuid4())
-        goal = f"Review recent observations and suggest improvements for bundle"
+        goal = "Review recent observations and suggest improvements for bundle"
 
-        self._pasloe.append_event("orchestrator.task.created", data={
+        self._emit("orchestrator.task.created", {
             "task_id": task_id,
             "goal": goal,
             "bundle": bundle_url,
@@ -319,18 +434,11 @@ class TaskManager:
             f"Spawned Review Task {task_id[:8]} (optimizer) for bundle {bundle_url}"
         )
 
-    def _launch_ready_jobs(self) -> None:
-        """Launch all pending Jobs."""
-        for job in list(self.state.jobs.values()):
-            if job.status == "pending":
-                self._launch_job(job)
-
     def _launch_job(self, job: JobState) -> None:
         try:
             pod_id = self._jobs.launch_job(job, on_exit=self._on_pod_exit)
             job.pod_id = pod_id
-
-            self._pasloe.append_event("supervisor.job.launched", data={
+            self._emit("supervisor.job.launched", {
                 "job_id": job.job_id,
                 "task_id": job.task_id,
                 "pod_id": pod_id,
@@ -341,7 +449,7 @@ class TaskManager:
         except Exception as exc:
             pod_id = job.pod_id or f"yoitsu-{job.job_id[:12]}"
             logger.error(f"Failed to launch Job {job.job_id[:8]}: {exc}")
-            self._pasloe.append_event("supervisor.job.failed", data={
+            self._emit("supervisor.job.failed", {
                 "job_id": job.job_id,
                 "task_id": job.task_id,
                 "pod_id": pod_id,
@@ -350,97 +458,6 @@ class TaskManager:
             job.status = "failed"
             job.cause = "supervisor"
 
-    def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
-        """Called by job manager background thread when Coordinator exits."""
-        logger.info(f"Pod {pod_id} exited (job={job_id[:8]}, code={exit_code})")
-        self._pod_exit_times[job_id] = (time.monotonic(), exit_code)
-
-    def _backfill_supervisor_terminals(self) -> None:
-        """After the backfill window, emit supervisor terminal events for jobs
-        whose pods exited without a proper runtime.* terminal event."""
-        now = time.monotonic()
-        window = self._settings.supervisor_backfill_seconds
-        to_remove: list[str] = []
-
-        for job_id, (exit_time, exit_code) in list(self._pod_exit_times.items()):
-            if now - exit_time < window:
-                continue
-
-            job = self.state.jobs.get(job_id)
-            if job is None:
-                to_remove.append(job_id)
-                continue
-
-            # Query Pasloe for what terminal events arrived for this job
-            job_events = self._pasloe.query_job_events(job_id)
-            event_types = {e.get("event_type", "") for e in job_events}
-
-            has_runtime_completed = "runtime.job.completed" in event_types
-            has_any_terminal = bool(
-                event_types & {"runtime.job.completed", "runtime.job.failed", "agent.job.failed"}
-            )
-
-            if has_runtime_completed and exit_code != 0:
-                # Post-success crash: runtime terminal already exists, so only
-                # record a diagnostic when the coordinator exited abnormally.
-                self._pasloe.append_event(
-                    "supervisor.coordinator_post_completion_crash",
-                    data={
-                        "job_id": job_id,
-                        "pod_id": job.pod_id or "",
-                        "exit_code": str(exit_code),
-                    },
-                )
-                logger.warning(
-                    f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
-                    "after runtime.job.completed (post-success phase) — not "
-                    "changing terminal state"
-                )
-            elif has_runtime_completed:
-                logger.info(
-                    f"Job {job_id[:8]}: coordinator exited cleanly after "
-                    "runtime.job.completed"
-                )
-            elif not has_any_terminal:
-                # True failure: emit supervisor.job.failed
-                self._pasloe.append_event("supervisor.job.failed", data={
-                    "job_id": job_id,
-                    "pod_id": job.pod_id or "",
-                    "reason": f"pod_exited_without_terminal_event:exit_code={exit_code}",
-                })
-                logger.error(
-                    f"Job {job_id[:8]}: pod exited with code {exit_code} without "
-                    "terminal event → supervisor.job.failed"
-                )
-
-            # Destroy pod
-            if job.pod_id:
-                try:
-                    self._jobs.destroy_job(job.pod_id)
-                except Exception as exc:
-                    logger.warning(f"Failed to destroy pod {job.pod_id}: {exc}")
-
-            to_remove.append(job_id)
-
-        for job_id in to_remove:
-            self._pod_exit_times.pop(job_id, None)
-
-    def _emit_pending_task_terminals(self) -> None:
-        """Emit orchestrator.task.completed/failed for tasks whose status just changed."""
-        for task_id, task in self.state.tasks.items():
-            if task.status not in ("completed", "failed"):
-                continue
-            if task_id in self._emitted_task_terminals:
-                continue
-            event_type = f"orchestrator.task.{task.status}"
-            self._pasloe.append_event(event_type, data={
-                "task_id": task_id,
-                "goal": task.goal,
-                "bundle": task.bundle_url,
-            })
-            self._emitted_task_terminals.add(task_id)
-            logger.info(f"Task {task_id[:8]} → {event_type}")
-
     @staticmethod
     def _stable_id(*parts: str) -> str:
         seed = "|".join(parts)
@@ -448,7 +465,6 @@ class TaskManager:
 
     @staticmethod
     def _event_payload(event: dict) -> tuple[dict, str]:
-        """Accept either a full event dict or a raw payload dict."""
         if "data" in event and isinstance(event.get("data"), dict):
             return event.get("data") or {}, str(event.get("id", ""))
         return event, str(event.get("id", ""))

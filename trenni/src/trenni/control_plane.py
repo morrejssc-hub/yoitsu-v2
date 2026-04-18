@@ -1,0 +1,112 @@
+"""Trenni ControlPlane: outermost layer owning all Pasloe and external I/O.
+
+Orchestrates TaskManager by feeding it events, draining its emission queue,
+and writing to Pasloe. TaskManager never imports or calls Pasloe directly.
+"""
+
+from __future__ import annotations
+
+import time
+
+from loguru import logger
+
+from yoitsu_contracts.client import PasloeClient
+
+from trenni.settings import TrenniSettings
+from trenni.task_manager import TaskManager
+
+
+class ControlPlane:
+    def __init__(self, settings: TrenniSettings, task_manager: TaskManager) -> None:
+        self._settings = settings
+        self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
+        self._tm = task_manager
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def rebuild_state(self) -> None:
+        """Full replay from the beginning of the event log (crash recovery).
+
+        Feeds historical events to TaskManager.replay() in batches.
+        TaskManager suppresses all emissions during replay.
+        """
+        logger.info("Rebuilding state from event log…")
+        cursor = None
+        total = 0
+        while True:
+            events, cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
+            self._tm.replay(events)
+            total += len(events)
+            if not cursor:
+                break
+        state = self._tm.state
+        logger.info(
+            f"State rebuilt: {len(state.tasks)} tasks, "
+            f"{len(state.jobs)} jobs, {total} events replayed"
+        )
+        # Re-emit any task.created events lost in a crash between trigger
+        # consumption and the preceding Pasloe write.
+        self._tm.emit_pending_task_creations()
+        self._drain()
+
+    def run(self) -> None:
+        """Main event loop. Blocks forever."""
+        self.rebuild_state()
+        self._pasloe.register_source(metadata={"component": "trenni"})
+        logger.info("Trenni ControlPlane running")
+
+        while True:
+            try:
+                self._tick()
+            except Exception as exc:
+                logger.error(f"ControlPlane tick error: {exc}")
+            time.sleep(self._settings.poll_interval_seconds)
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _tick(self) -> None:
+        # Poll new events from Pasloe, process them in TaskManager
+        events, _ = self._pasloe.poll_events(cursor=self._tm.state.cursor)
+        self._tm.process_events(events)
+        self._drain()
+
+        # Launch any jobs TaskManager decided to start
+        self._tm.launch_ready_jobs()
+        self._drain()
+
+        # Backfill: query Pasloe for late-arriving terminal events
+        self._backfill()
+
+        # Emit task-level terminal events
+        self._tm.emit_pending_task_terminals()
+        self._drain()
+
+    def _drain(self) -> None:
+        """Flush TaskManager's pending emissions to Pasloe.
+
+        Processes one event at a time. On failure, re-queues the unsent
+        events at the front of the emission buffer so the next tick retries
+        without losing them.
+        """
+        batch = self._tm.drain_emissions()
+        for i, (event_type, data) in enumerate(batch):
+            try:
+                self._pasloe.append_event(event_type, data=data)
+            except Exception:
+                self._tm._requeue_emissions(batch[i:])
+                raise
+
+    def _backfill(self) -> None:
+        """Check for pods that exited without a proper terminal event."""
+        now = time.monotonic()
+        window = self._settings.supervisor_backfill_seconds
+        pending = self._tm.pending_backfill_jobs(now, window)
+        for job_id, _pod_id, exit_code in pending:
+            job_events = self._pasloe.query_job_events(job_id)
+            event_types = {e.get("event_type", "") for e in job_events}
+            self._tm.handle_backfill_result(job_id, event_types, exit_code)
+            self._drain()
