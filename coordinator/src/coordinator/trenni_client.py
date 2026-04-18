@@ -4,18 +4,33 @@ from __future__ import annotations
 
 import os
 import time
+from typing import TypedDict
 
 import httpx
 from loguru import logger
 
 
+class ContainerStatus(TypedDict):
+    state: str
+    exit_code: int | None
+
+
+class PodStatus(TypedDict):
+    pod_id: str
+    state: str
+
+
+class HealthStatus(TypedDict):
+    status: str
+
+
 class TrenniContainerClient:
-    """Calls Trenni's POST/DELETE/GET /containers endpoints.
+    """Calls Trenni's container API endpoints.
 
     The pod is identified by a bearer token (`POD_TOKEN`) injected into
     the Coordinator's environment by Trenni at pod creation time. The
     server reverse-resolves token → pod_id, so pod_id never appears in
-    the URL or request body.
+    request URLs or request bodies.
     """
 
     def __init__(
@@ -63,9 +78,21 @@ class TrenniContainerClient:
         resp = self._client.delete(f"/containers/{container_id}")
         resp.raise_for_status()
 
-    def get_container_status(self, container_id: str) -> dict:
-        """Return {state: running|exited, exit_code?}."""
+    def get_container_status(self, container_id: str) -> ContainerStatus:
+        """Return the current state for a container in the caller's pod."""
         resp = self._client.get(f"/containers/{container_id}")
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_pod_status(self) -> PodStatus:
+        """Return the authenticated pod identity and coarse pod state."""
+        resp = self._client.get("/pod")
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_health(self) -> HealthStatus:
+        """Return the unauthenticated container API health status."""
+        resp = self._client.get("/health")
         resp.raise_for_status()
         return resp.json()
 
