@@ -32,10 +32,16 @@ class Supervisor:
         self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
         self._pod = pod_manager
         self.state = TrenniState()
-        # job_id → monotonic time when its pod was detected as exited
-        self._pod_exit_times: dict[str, float] = {}
+        # task IDs for which orchestrator.task.created has been emitted to Pasloe
+        self._emitted_task_events: set[str] = set()
+        # task IDs for which orchestrator.task.completed/failed has been emitted
+        self._emitted_task_terminals: set[str] = set()
+        # job_id → (monotonic exit time, coordinator exit code)
+        self._pod_exit_times: dict[str, tuple[float, int]] = {}
         # pod_id → coordinator container name
         self._coordinator_containers: dict[str, str] = {}
+        # bundle_url → BundleObservation config cache
+        self._bundle_observation_config: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -50,6 +56,15 @@ class Supervisor:
             events, cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
             for event in events:
                 apply(self.state, event)
+                etype = event.get("type", "")
+                if etype == "orchestrator.task.created":
+                    tid = (event.get("data") or {}).get("task_id", "")
+                    if tid:
+                        self._emitted_task_events.add(tid)
+                elif etype in ("orchestrator.task.completed", "orchestrator.task.failed"):
+                    tid = (event.get("data") or {}).get("task_id", "")
+                    if tid:
+                        self._emitted_task_terminals.add(tid)
                 self._dispatch(event, replay=True)
             count += len(events)
             if not cursor:
@@ -83,6 +98,7 @@ class Supervisor:
             self._dispatch(event, replay=False)
         self._launch_ready_jobs()
         self._backfill_supervisor_terminals()
+        self._emit_pending_task_terminals()
 
     def _dispatch(self, event: dict, *, replay: bool) -> None:
         """Handle side effects for specific event types."""
@@ -113,17 +129,20 @@ class Supervisor:
         goal = data.get("goal", "")
         role = data.get("role", "worker")
 
-        # Emit task created (idempotent: only if task not yet in state)
-        if task_id not in self.state.tasks:
+        # Emit task created (idempotent: apply() already populated state.tasks,
+        # so check _emitted_task_events instead)
+        if task_id not in self._emitted_task_events:
             self._pasloe.append_event("orchestrator.task.created", data={
                 "task_id": task_id,
                 "goal": goal,
                 "bundle": bundle_url,
                 "trigger": "manual",
             })
-            self.state.tasks[task_id] = TaskState(
-                task_id=task_id, goal=goal, bundle_url=bundle_url
-            )
+            self._emitted_task_events.add(task_id)
+            if task_id not in self.state.tasks:
+                self.state.tasks[task_id] = TaskState(
+                    task_id=task_id, goal=goal, bundle_url=bundle_url
+                )
 
         # Idempotent: skip if task already has jobs
         if self.state.tasks[task_id].jobs:
@@ -173,16 +192,18 @@ class Supervisor:
             )
             job_id = self._stable_id("job", "spawn", task_id, role)
 
-            if task_id not in self.state.tasks:
+            if task_id not in self._emitted_task_events:
                 self._pasloe.append_event("orchestrator.task.created", data={
                     "task_id": task_id,
                     "goal": goal,
                     "bundle": bundle_url,
                     "trigger": f"spawn_from_{parent_job_id[:8]}",
                 })
-                self.state.tasks[task_id] = TaskState(
-                    task_id=task_id, goal=goal, bundle_url=bundle_url
-                )
+                self._emitted_task_events.add(task_id)
+                if task_id not in self.state.tasks:
+                    self.state.tasks[task_id] = TaskState(
+                        task_id=task_id, goal=goal, bundle_url=bundle_url
+                    )
 
             add_job_to_state(
                 self.state,
@@ -198,6 +219,59 @@ class Supervisor:
                 f"from {parent_job_id[:8]}"
             )
 
+    def _get_observation_thresholds(self, bundle_url: str) -> tuple[int, int]:
+        """Get observation accumulate threshold and cooldown (seconds) from bundle.
+
+        Returns (accumulate, cooldown_seconds). Uses defaults if bundle.yaml unavailable.
+        """
+        # Check cache first
+        if bundle_url in self._bundle_observation_config:
+            cfg = self._bundle_observation_config[bundle_url]
+            return cfg.get("accumulate", 20), cfg.get("cooldown_seconds", 30 * 60)
+
+        # Default thresholds
+        default_accumulate = 20
+        default_cooldown = 30 * 60  # 30 minutes
+
+        # Try to fetch bundle.yaml from GitHub raw URL
+        import urllib.request
+        import yaml
+
+        raw_url = None
+        if bundle_url.startswith("https://github.com/"):
+            # Convert https://github.com/org/repo.git to raw URL
+            # Pattern: https://raw.githubusercontent.com/org/repo/main/bundle.yaml
+            parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
+            if len(parts) >= 2:
+                org, repo = parts[0], parts[1]
+                raw_url = f"https://raw.githubusercontent.com/{org}/{repo}/main/bundle.yaml"
+
+        if raw_url:
+            try:
+                req = urllib.request.Request(raw_url)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw = yaml.safe_load(resp.read()) or {}
+                obs_cfg = raw.get("observation", {})
+                accumulate = obs_cfg.get("accumulate", default_accumulate)
+                cooldown_minutes = obs_cfg.get("cooldown_minutes", 30)
+                cooldown_seconds = cooldown_minutes * 60
+                self._bundle_observation_config[bundle_url] = {
+                    "accumulate": accumulate,
+                    "cooldown_seconds": cooldown_seconds,
+                }
+                logger.info(f"Cached observation config for {bundle_url}: "
+                            f"accumulate={accumulate}, cooldown={cooldown_minutes}min")
+                return accumulate, cooldown_seconds
+            except Exception as exc:
+                logger.warning(f"Could not fetch bundle.yaml from {raw_url}: {exc}")
+
+        # Fallback to defaults
+        self._bundle_observation_config[bundle_url] = {
+            "accumulate": default_accumulate,
+            "cooldown_seconds": default_cooldown,
+        }
+        return default_accumulate, default_cooldown
+
     def _check_observation_threshold(self, data: dict) -> None:
         """Spawn a Review Task if observation accumulation threshold is reached."""
         job_id = data.get("job_id", "")
@@ -210,9 +284,11 @@ class Supervisor:
 
         count = self.state.bundle_observations.get(bundle_url, 0)
         last_review = self.state.bundle_last_review.get(bundle_url, 0.0)
-        cooldown = 30 * 60  # 30 minutes default; TODO: read from bundle_yaml
 
-        if count >= 20 and time.monotonic() - last_review > cooldown:
+        # Read thresholds from bundle config
+        accumulate_threshold, cooldown_seconds = self._get_observation_thresholds(bundle_url)
+
+        if count >= accumulate_threshold and time.monotonic() - last_review > cooldown_seconds:
             self._spawn_review_task(bundle_url)
             self.state.bundle_observations[bundle_url] = 0
             self.state.bundle_last_review[bundle_url] = time.monotonic()
@@ -285,7 +361,7 @@ class Supervisor:
     def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
         """Called by pod_manager background thread when Coordinator exits."""
         logger.info(f"Pod {pod_id} exited (job={job_id[:8]}, code={exit_code})")
-        self._pod_exit_times[job_id] = time.monotonic()
+        self._pod_exit_times[job_id] = (time.monotonic(), exit_code)
 
     def _backfill_supervisor_terminals(self) -> None:
         """After the backfill window, emit supervisor terminal events for jobs
@@ -294,7 +370,7 @@ class Supervisor:
         window = self._settings.supervisor_backfill_seconds
         to_remove: list[str] = []
 
-        for job_id, exit_time in list(self._pod_exit_times.items()):
+        for job_id, (exit_time, exit_code) in list(self._pod_exit_times.items()):
             if now - exit_time < window:
                 continue
 
@@ -312,25 +388,37 @@ class Supervisor:
                 event_types & {"runtime.job.completed", "runtime.job.failed", "agent.job.failed"}
             )
 
-            if has_runtime_completed:
-                # Post-success crash: only record diagnostic, don't change Job terminal state
+            if has_runtime_completed and exit_code != 0:
+                # Post-success crash: runtime terminal already exists, so only
+                # record a diagnostic when the coordinator exited abnormally.
                 self._pasloe.append_event(
                     "supervisor.coordinator_post_completion_crash",
-                    data={"job_id": job_id, "pod_id": job.pod_id or ""},
+                    data={
+                        "job_id": job_id,
+                        "pod_id": job.pod_id or "",
+                        "exit_code": str(exit_code),
+                    },
                 )
                 logger.warning(
-                    f"Job {job_id[:8]}: pod crashed after runtime.job.completed "
-                    "(post-success phase) — not changing terminal state"
+                    f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
+                    "after runtime.job.completed (post-success phase) — not "
+                    "changing terminal state"
+                )
+            elif has_runtime_completed:
+                logger.info(
+                    f"Job {job_id[:8]}: coordinator exited cleanly after "
+                    "runtime.job.completed"
                 )
             elif not has_any_terminal:
                 # True failure: emit supervisor.job.failed
                 self._pasloe.append_event("supervisor.job.failed", data={
                     "job_id": job_id,
                     "pod_id": job.pod_id or "",
-                    "reason": "pod_exited_without_terminal_event",
+                    "reason": f"pod_exited_without_terminal_event:exit_code={exit_code}",
                 })
                 logger.error(
-                    f"Job {job_id[:8]}: pod exited without terminal event → supervisor.job.failed"
+                    f"Job {job_id[:8]}: pod exited with code {exit_code} without "
+                    "terminal event → supervisor.job.failed"
                 )
 
             # Destroy pod
@@ -344,6 +432,22 @@ class Supervisor:
 
         for job_id in to_remove:
             self._pod_exit_times.pop(job_id, None)
+
+    def _emit_pending_task_terminals(self) -> None:
+        """Emit orchestrator.task.completed/failed for tasks whose status just changed."""
+        for task_id, task in self.state.tasks.items():
+            if task.status not in ("completed", "failed"):
+                continue
+            if task_id in self._emitted_task_terminals:
+                continue
+            event_type = f"orchestrator.task.{task.status}"
+            self._pasloe.append_event(event_type, data={
+                "task_id": task_id,
+                "goal": task.goal,
+                "bundle": task.bundle_url,
+            })
+            self._emitted_task_terminals.add(task_id)
+            logger.info(f"Task {task_id[:8]} → {event_type}")
 
     @staticmethod
     def _stable_id(*parts: str) -> str:

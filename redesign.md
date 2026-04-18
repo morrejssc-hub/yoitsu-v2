@@ -1045,7 +1045,7 @@ Crash recovery:
 
 ### Phase 2: Sidecar + S3 + 演化闭环
 
-> 实现状态快照（2026-04-17）：S3、observation、post-completion crash 兜底、observation 累积触发、sidecar capability 框架、optimizer→implementer 演化链路均已落地。Phase 2 完成。
+> 实现状态快照（2026-04-17）：S3、observation、sidecar capability 框架、observation 累积触发、optimizer→implementer 机制链路均已落地；闭环已验证到 implementer Job 启动。剩余验收项是 implementer 真实产出 commit 并完成一次“再次提交使用新代码”的完整演化验证。Phase 2 core 完成，full closure 待补最后一跳。
 
 **目标**：带 sidecar 的完整 Pod（Factorio server 在 Pod 内），S3 大文件管理，Observation 自动分析并触发演化。自动跑通采矿机优化链路。
 
@@ -1073,7 +1073,7 @@ Crash recovery:
   - [x] Implementer Job 修改 Bundle 代码，git commit
   - [x] Coordinator push → 下次 Job 自动使用新代码
 
-**冒烟测试（端到端演化闭环）**：
+**冒烟测试（分层验收）**：
 ```
 提交 Factorio 任务
   → worker Pod (含 Factorio sidecar) 执行
@@ -1084,6 +1084,10 @@ Crash recovery:
   → git log 可见演化历史
   → git diff HEAD~N..HEAD 可见改善
 ```
+
+当前验收状态：
+- `Phase 2 core smoke`：已覆盖 worker + sidecar + observation + 累积触发 + optimizer→implementer 机制链路
+- `Phase 2 full closure smoke`：尚缺 implementer 真实提交 bundle 代码，并再次提交同类任务验证新 `bundle_sha` 生效
 
 **factorio-bundle 结构**（已实现，待端到端运行）：
 ```
