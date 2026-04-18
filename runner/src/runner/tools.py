@@ -11,9 +11,9 @@ import importlib.util
 import inspect
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from loguru import logger
 
@@ -24,6 +24,7 @@ from yoitsu_contracts.bundle import _INJECTED_PARAMS
 class ToolResult:
     success: bool
     output: str
+    kind: Literal["ok", "argument_error", "runtime_error", "timeout", "unknown_tool"] = field(default="ok")
 
 
 # ---------------------------------------------------------------------------
@@ -46,9 +47,9 @@ def _bash(command: str, workspace: str) -> ToolResult:
             timeout=60,
         )
     except subprocess.TimeoutExpired:
-        return ToolResult(success=False, output="Command timed out (60s limit)")
+        return ToolResult(success=False, output="Command timed out (60s limit)", kind="timeout")
     except Exception as exc:
-        return ToolResult(success=False, output=f"Failed to run command: {exc}")
+        return ToolResult(success=False, output=f"Failed to run command: {exc}", kind="runtime_error")
 
     output = (result.stdout + result.stderr)[:8192]
     return ToolResult(success=result.returncode == 0, output=output or "(no output)")
@@ -175,6 +176,57 @@ def load_bundle_tools(bundle_path: Path, requested: list[str]) -> dict[str, Call
 
 
 # ---------------------------------------------------------------------------
+# Argument validation
+# ---------------------------------------------------------------------------
+
+_TYPE_MAP: dict[str, type | tuple[type, ...]] = {
+    "string": str,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+    "integer": int,   # handled specially to exclude bool
+    "number": (int, float),  # handled specially to exclude bool
+}
+
+
+def _validate_args(schema: dict, args: object) -> tuple[bool, str]:
+    """Lightweight arg validation against a tool's JSON schema. No external deps."""
+    if not isinstance(args, dict):
+        return False, f"arguments must be a JSON object, got {type(args).__name__}"
+
+    try:
+        params = schema["function"]["parameters"]
+    except (KeyError, TypeError):
+        return True, ""
+
+    required: list[str] = params.get("required", [])
+    properties: dict = params.get("properties", {})
+
+    for field_name in required:
+        if field_name not in args:
+            return False, f"missing required field: {field_name}"
+
+    for field_name, value in args.items():
+        prop = properties.get(field_name)
+        if not prop:
+            continue
+        expected = prop.get("type")
+        if not expected:
+            continue
+        if expected == "integer":
+            if isinstance(value, bool) or not isinstance(value, int):
+                return False, f"wrong type for {field_name}: expected integer"
+        elif expected == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False, f"wrong type for {field_name}: expected number"
+        elif expected in _TYPE_MAP:
+            if not isinstance(value, _TYPE_MAP[expected]):
+                return False, f"wrong type for {field_name}: expected {expected}"
+
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
 
@@ -213,35 +265,46 @@ class ToolDispatcher:
                 "arguments_preview": str(args)[:256],
             })
 
+        duration_ms = 0
         func = self._tools.get(name)
         if func is None:
-            result = ToolResult(success=False, output=f"Unknown tool: {name!r}")
+            result = ToolResult(success=False, output=f"[unknown_tool] Unknown tool: {name!r}", kind="unknown_tool")
         else:
-            start_ns = time.monotonic_ns()
-            try:
-                sig = inspect.signature(func)
-                kwargs = dict(args)
-                if "workspace" in sig.parameters:
-                    kwargs["workspace"] = workspace
-                if "emitter" in sig.parameters:
-                    kwargs["emitter"] = self._emitter
-                if "job_id" in sig.parameters:
-                    kwargs["job_id"] = job_id
-                raw = func(**kwargs)
-                if isinstance(raw, ToolResult):
-                    result = raw
-                else:
-                    result = ToolResult(success=True, output=str(raw))
-            except Exception as exc:
-                result = ToolResult(success=False, output=f"Tool error: {exc}")
-            duration_ms = (time.monotonic_ns() - start_ns) // 1_000_000
+            valid, msg = _validate_args(getattr(func, "__tool_schema__", {}), args)
+            if not valid:
+                result = ToolResult(success=False, output=f"[argument_error] {msg}", kind="argument_error")
+            else:
+                start_ns = time.monotonic_ns()
+                try:
+                    sig = inspect.signature(func)
+                    kwargs = dict(args)
+                    if "workspace" in sig.parameters:
+                        kwargs["workspace"] = workspace
+                    if "emitter" in sig.parameters:
+                        kwargs["emitter"] = self._emitter
+                    if "job_id" in sig.parameters:
+                        kwargs["job_id"] = job_id
+                    raw = func(**kwargs)
+                    if isinstance(raw, ToolResult):
+                        result = raw
+                        # Fallback: tools that return ToolResult(success=False) without setting
+                        # kind still carry kind="ok" (the dataclass default). Reclassify so
+                        # callers and traces always see a meaningful kind on failures.
+                        if not result.success and result.kind == "ok":
+                            result = ToolResult(success=False, output=result.output, kind="runtime_error")
+                    else:
+                        result = ToolResult(success=True, output=str(raw), kind="ok")
+                except Exception as exc:
+                    result = ToolResult(success=False, output=f"[runtime_error] Tool error: {exc}", kind="runtime_error")
+                duration_ms = (time.monotonic_ns() - start_ns) // 1_000_000
 
         if emitter:
             emitter.emit_event("agent.tool.result", job_id=job_id, data={
                 "tool_name": name,
                 "call_id": call_id,
                 "success": result.success,
-                "duration_ms": duration_ms if func else 0,
+                "kind": result.kind,
+                "duration_ms": duration_ms,
                 "output_preview": result.output[:512],
             })
 
