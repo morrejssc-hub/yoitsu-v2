@@ -70,7 +70,7 @@ class ControlPlane:
         command: list[str] | None = None,
         ports: list[str] | None = None,
     ) -> str:
-        return self._tm.start_container_in_pod(
+        container_id = self._tm.start_container_in_pod(
             pod_id,
             name=name,
             image=image,
@@ -79,9 +79,28 @@ class ControlPlane:
             command=command,
             ports=ports,
         )
+        self._emit_supervisor(
+            "supervisor.container_started",
+            pod_id=pod_id,
+            container_id=container_id,
+            name=name,
+            image=image,
+        )
+        return container_id
 
     def stop_container(self, pod_id: str, container_id: str) -> None:
-        self._tm.stop_container(pod_id, container_id)
+        removed = self._tm.stop_container(pod_id, container_id)
+        if removed:
+            self._emit_supervisor(
+                "supervisor.container_stopped",
+                pod_id=pod_id,
+                container_id=container_id,
+            )
+        else:
+            logger.warning(
+                f"stop_container skipped audit emit: pod={pod_id} "
+                f"container={container_id[:12]} did not exist or rm failed"
+            )
 
     def get_container_status(self, pod_id: str, container_id: str) -> dict:
         return self._tm.get_container_status(pod_id, container_id)
@@ -134,6 +153,22 @@ class ControlPlane:
             except Exception:
                 self._tm._requeue_emissions(batch[i:])
                 raise
+
+    def _emit_supervisor(self, event_type: str, *, pod_id: str, **fields: object) -> None:
+        """Emit a supervisor.container_* event inline (called from API thread).
+
+        Looks up job_id by pod_id for correlation. Failures are logged but
+        not raised — audit emission must not break the container API.
+        """
+        job_id = next(
+            (j.job_id for j in self._tm.state.jobs.values() if j.pod_id == pod_id),
+            "",
+        )
+        data = {"pod_id": pod_id, "job_id": job_id, **fields}
+        try:
+            self._pasloe.append_event(event_type, data=data)
+        except Exception as exc:
+            logger.warning(f"Failed to emit {event_type} for pod {pod_id}: {exc}")
 
     def _backfill(self) -> None:
         """Check for pods that exited without a proper terminal event."""

@@ -489,8 +489,8 @@ class TaskManager:
             ports=ports,
         )
 
-    def stop_container(self, pod_id: str, container_id: str) -> None:
-        self._jobs.stop_container(pod_id, container_id)
+    def stop_container(self, pod_id: str, container_id: str) -> bool:
+        return self._jobs.stop_container(pod_id, container_id)
 
     def get_container_status(self, pod_id: str, container_id: str) -> dict:
         return self._jobs.get_container_status(pod_id, container_id)

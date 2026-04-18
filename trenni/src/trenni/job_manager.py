@@ -132,9 +132,16 @@ class JobManager:
             return {"state": "running"}
         return {"state": "exited", "exit_code": exit_code}
 
-    def stop_container(self, pod_id: str, container_id: str) -> None:
+    def stop_container(self, pod_id: str, container_id: str) -> bool:
+        """Stop and remove a container. Returns True iff rm succeeded.
+
+        A False return means the container did not exist or removal failed —
+        callers relying on this for audit emission must not treat it as
+        a successful stop.
+        """
         _run(["stop", container_id], check=False)
-        _run(["rm", "-f", container_id], check=False)
+        rm = _run(["rm", "-f", container_id], check=False)
+        return rm.returncode == 0
 
     # ------------------------------------------------------------------
     # Authn: container_api dependency calls this on inbound requests.
