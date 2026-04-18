@@ -230,6 +230,8 @@ class JobManager:
         # POD_TOKEN is the auth credential the Coordinator presents back
         # to Trenni's container API. POD_ID is kept only for log/diagnostic
         # readability — it's not a secret and not accepted as auth.
+        # POD_*_VOL and POD_TRENNI_URL are injected for fail-fast validation
+        # in the Coordinator.
         token = self._pod_to_token.get(resolved_pod_id, "")
         env = {
             "BUNDLE_REPO": job.bundle_url,
@@ -239,9 +241,12 @@ class JobManager:
             "ROLE": job.role,
             "GOAL": job.goal,
             "PASLOE_URL": self._pasloe_url,
-            "TRENNI_API_URL": self._trenni_url,
             "POD_ID": resolved_pod_id,
             "POD_TOKEN": token,
+            "POD_TRENNI_URL": self._trenni_url,
+            "POD_BUNDLE_VOL": f"{resolved_pod_id}-bundle-vol",
+            "POD_TARGET_VOL": f"{resolved_pod_id}-target-vol",
+            "POD_COMMS_VOL": f"{resolved_pod_id}-comms-vol",
             "AGENT_IMAGE": self._agent_image,
         }
         for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "GIT_TOKEN"):

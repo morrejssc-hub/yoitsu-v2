@@ -16,9 +16,12 @@ import queue
 import socket
 import sys
 import traceback
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from yoitsu_contracts.artifacts import (
@@ -29,6 +32,10 @@ from yoitsu_contracts.artifacts import (
 from yoitsu_contracts.bundle import load_bundle_yaml
 
 from coordinator.capability import (
+    CapabilityContext,
+    CapabilityError,
+    CapabilityResult,
+    EventSpec,
     load_capabilities,
     run_capability_finalize,
     run_capability_setup,
@@ -39,6 +46,9 @@ from coordinator.s3_ops import build_s3_client_from_env
 from coordinator.socket_server import accept_agent_result, bind_socket
 from coordinator.trenni_client import TrenniContainerClient
 
+if TYPE_CHECKING:
+    from coordinator.s3_ops import S3Client
+
 
 class CoordinatorConfig(BaseSettings):
     bundle_repo: str
@@ -48,16 +58,25 @@ class CoordinatorConfig(BaseSettings):
     role: str = "worker"
     goal: str = ""
     pasloe_url: str = ""
-    trenni_api_url: str = "http://127.0.0.1:9090"
-    pod_id: str = ""
-    pod_token: str = ""
-    agent_image: str = "localhost/yoitsu-v2-runner:dev"
-    job_timeout_seconds: int = 28800
 
-    # Volume mount points
+    # POD_* env vars injected by Trenni - validated at startup for fail-fast
+    # Default to empty string so pydantic construction succeeds; validated in main()
+    pod_id: str = Field(default="", validation_alias=AliasChoices("POD_ID", "pod_id"))
+    pod_token: str = Field(default="", validation_alias=AliasChoices("POD_TOKEN", "pod_token"))
+    trenni_api_url: str = Field(default="", validation_alias=AliasChoices("POD_TRENNI_URL", "TRENNI_API_URL", "trenni_api_url"))
+
+    # Volume names from POD_*_VOL env vars - used only for agent launch mount config
+    bundle_vol_name: str = Field(default="", validation_alias=AliasChoices("POD_BUNDLE_VOL", "bundle_vol_name"))
+    target_vol_name: str = Field(default="", validation_alias=AliasChoices("POD_TARGET_VOL", "target_vol_name"))
+    comms_vol_name: str = Field(default="", validation_alias=AliasChoices("POD_COMMS_VOL", "comms_vol_name"))
+
+    # Container mount paths - FIXED, not from env. Coordinator and Runner both use these.
     bundle_volume: str = "/volumes/bundle"
     target_volume: str = "/volumes/target"
     comms_volume: str = "/volumes/comms"
+
+    agent_image: str = "localhost/yoitsu-v2-runner:dev"
+    job_timeout_seconds: int = 28800
 
     # Git identity
     git_user_name: str = "Yoitsu Agent"
@@ -67,7 +86,56 @@ class CoordinatorConfig(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
+
+    def validate_pod_env(self) -> None:
+        """Fail-fast if required POD_* environment variables are missing.
+
+        Trenni is responsible for injecting these at pod creation. Missing values
+        indicate the Coordinator was not launched properly by Trenni.
+        """
+        missing: list[str] = []
+        if not self.pod_id:
+            missing.append("POD_ID")
+        if not self.pod_token:
+            missing.append("POD_TOKEN")
+        if not self.trenni_api_url:
+            missing.append("POD_TRENNI_URL")
+        if not self.bundle_vol_name:
+            missing.append("POD_BUNDLE_VOL")
+        if not self.target_vol_name:
+            missing.append("POD_TARGET_VOL")
+        if not self.comms_vol_name:
+            missing.append("POD_COMMS_VOL")
+
+        if missing:
+            raise RuntimeError(
+                f"Missing required POD_* environment variables: {', '.join(missing)}. "
+                "Coordinator must be launched by Trenni which injects these at pod creation."
+            )
+
+
+# -----------------------------------------------------------------------------
+# Stage result dataclasses
+# -----------------------------------------------------------------------------
+
+
+@dataclass
+class PrepareResult:
+    """Result of the PREPARE stage."""
+    bundle_sha: str
+    bundle_yaml: Any  # BundleYaml type
+    caps: list[Any]  # List of capability modules
+    s3: S3Client | None
+    old_artifacts: ArtifactsYaml
+
+
+@dataclass
+class StageStartResult:
+    """Result of the START stage (bind socket + start agent)."""
+    server: socket.socket
+    bundle_sha: str
 
 
 def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
@@ -75,16 +143,25 @@ def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
 
     The runner image uses `ENTRYPOINT ["runner"]`, so the command here must
     contain only CLI flags, not an extra executable prefix.
+
+    Volume names (POD_*_VOL) are the source side of mounts; destinations are
+    fixed paths that coordinator and runner both agree on.
     """
-    comms_socket = str(Path(cfg.comms_volume) / "agent.sock")
+    # Mount destinations are fixed paths - coordinator and runner use these
+    bundle_mount = "/volumes/bundle"
+    target_mount = "/volumes/target"
+    comms_mount = "/volumes/comms"
+
+    comms_socket = str(Path(comms_mount) / "agent.sock")
+    # Volume names from POD_*_VOL env vars (source), fixed mount paths (dest)
     volumes = [
-        f"{cfg.pod_id}-bundle-vol:{cfg.bundle_volume}:ro",
-        f"{cfg.pod_id}-target-vol:{cfg.target_volume}:rw",
-        f"{cfg.pod_id}-comms-vol:{cfg.comms_volume}:rw",
+        f"{cfg.bundle_vol_name}:{bundle_mount}:ro",
+        f"{cfg.target_vol_name}:{target_mount}:rw",
+        f"{cfg.comms_vol_name}:{comms_mount}:rw",
     ]
     command = [
         "--bundle",
-        cfg.bundle_volume,
+        bundle_mount,
         "--role",
         cfg.role,
         "--goal",
@@ -94,7 +171,7 @@ def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
         "--task-id",
         cfg.task_id,
         "--target",
-        cfg.target_volume,
+        target_mount,
         "--comms-socket",
         comms_socket,
         "--job-timeout",
@@ -103,26 +180,6 @@ def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
     if cfg.pasloe_url:
         command += ["--pasloe-url", cfg.pasloe_url]
     return volumes, command
-
-
-def _resolve_trenni_api_url(cfg: CoordinatorConfig) -> str:
-    """Resolve Trenni API URL with a sane local default."""
-    url = (cfg.trenni_api_url or "").strip()
-    return url or "http://127.0.0.1:9090"
-
-
-def _resolve_pod_id(cfg: CoordinatorConfig) -> str:
-    """Resolve pod id from config, with best-effort environment fallback."""
-    if cfg.pod_id:
-        return cfg.pod_id
-    env_pod_id = os.environ.get("POD_ID", "").strip()
-    if env_pod_id:
-        return env_pod_id
-    # Best effort: if hostname is set to "<pod_id>-coordinator", recover pod id.
-    hostname = os.environ.get("HOSTNAME", "").strip()
-    if hostname.endswith("-coordinator") and len(hostname) > len("-coordinator"):
-        return hostname[: -len("-coordinator")]
-    return ""
 
 
 class AnalyzerExecutionError(RuntimeError):
@@ -229,187 +286,324 @@ def _run_analyzer_with_timeout(
     raise RuntimeError(f"Analyzer {analyzer_file.stem!r} returned invalid status {status!r}")
 
 
+# -----------------------------------------------------------------------------
+# Stage functions
+# -----------------------------------------------------------------------------
+
+
+def _stage_prepare(
+    cfg: CoordinatorConfig,
+    bundle_path: Path,
+    target_path: Path,
+    artifacts_path: Path,
+    emitter: CoordinatorEmitter,
+) -> PrepareResult:
+    """PREPARE stage: clone repos, load bundle, setup S3, run capabilities."""
+    logger.info(f"[{cfg.job_id}] PREPARE: cloning bundle and target")
+
+    git_clone(cfg.bundle_repo, str(bundle_path), branch="main")
+    git_clone(cfg.target_repo, str(target_path))
+
+    bundle_sha = read_head_sha(bundle_path)
+    bundle_yaml = load_bundle_yaml(bundle_path)
+
+    logger.info(f"[{cfg.job_id}] Bundle: {bundle_yaml.name} @ {bundle_sha[:12]}")
+
+    # Phase 2: S3 artifact download
+    s3 = build_s3_client_from_env()
+    old_artifacts = ArtifactsYaml()
+    if s3 and artifacts_path.exists():
+        old_artifacts = load_artifacts_yaml(artifacts_path)
+        artifacts_vol = Path("/volumes/artifacts")
+        artifacts_vol.mkdir(parents=True, exist_ok=True)
+        for name, entry in old_artifacts.artifacts.items():
+            local = artifacts_vol / name
+            try:
+                s3.download(entry.s3_uri, local, expected_hash=entry.content_hash)
+            except Exception as exc:
+                logger.warning(f"S3 download failed for {name!r}: {exc}")
+
+    # Fail-fast if POD_* env vars are missing (must be injected by Trenni)
+    cfg.validate_pod_env()
+
+    # Load + run capabilities setup with new contract
+    caps: list[Any] = []
+    cap_names = bundle_yaml.environment.capabilities
+    if cap_names:
+        caps = load_capabilities(bundle_path, cap_names)
+        cap_ctx = CapabilityContext(
+            job_id=cfg.job_id,
+            task_id=cfg.task_id,
+            goal=cfg.goal,
+            trenni_url=cfg.trenni_api_url,
+            pod_token=cfg.pod_token,
+            bundle_path=bundle_path,
+            target_path=target_path,
+            role=cfg.role,
+            bundle_sha=bundle_sha,
+        )
+        try:
+            events = run_capability_setup(caps, cap_ctx)
+            # Emit all events returned by capabilities
+            for event in events:
+                emitter.emit(event.type, event.data)
+        except CapabilityError as exc:
+            # Emit events from failed capability (including capability.failed)
+            for event in exc.events:
+                emitter.emit(event.type, event.data)
+            raise
+
+    return PrepareResult(
+        bundle_sha=bundle_sha,
+        bundle_yaml=bundle_yaml,
+        caps=caps,
+        s3=s3,
+        old_artifacts=old_artifacts,
+    )
+
+
+def _stage_start_agent(
+    cfg: CoordinatorConfig,
+    bundle_sha: str,
+    socket_path: str,
+) -> socket.socket:
+    """START stage: bind socket and start agent container.
+
+    Returns the bound server socket (caller owns cleanup).
+    """
+    logger.info(f"[{cfg.job_id}] BIND: creating socket at {socket_path}")
+    server = bind_socket(socket_path)
+
+    logger.info(f"[{cfg.job_id}] START: launching agent container")
+    agent_env = _build_agent_env(cfg, bundle_sha)
+    agent_volumes, agent_command = _build_agent_launch(cfg)
+
+    with TrenniContainerClient(cfg.trenni_api_url, pod_token=cfg.pod_token) as trenni:
+        trenni.start_container(
+            name="agent",
+            image=cfg.agent_image,
+            env=agent_env,
+            volumes=agent_volumes,
+            command=agent_command,
+        )
+
+    return server
+
+
+def _stage_wait(
+    cfg: CoordinatorConfig,
+    server: socket.socket,
+    socket_path: str,
+):
+    """WAIT stage: accept agent connection and return result."""
+    logger.info(f"[{cfg.job_id}] WAIT: accepting Agent connection on {socket_path}")
+    return accept_agent_result(
+        server,
+        socket_path,
+        timeout_seconds=cfg.job_timeout_seconds + 300,
+    )
+
+
+def _stage_finalize(
+    cfg: CoordinatorConfig,
+    result,  # AgentResult type
+    prepare_result: PrepareResult,
+    bundle_path: Path,
+    target_path: Path,
+    artifacts_path: Path,
+    emitter: CoordinatorEmitter,
+) -> bool:
+    """FINALIZE stage: run capability finalize, upload artifacts, git push.
+
+    Returns True if job completed successfully, False if agent reported failure.
+    """
+    logger.info(f"[{cfg.job_id}] FINALIZE: capability finalize + git push")
+
+    if prepare_result.caps:
+        cap_ctx = CapabilityContext(
+            job_id=cfg.job_id,
+            task_id=cfg.task_id,
+            goal=cfg.goal,
+            trenni_url=cfg.trenni_api_url,
+            pod_token=cfg.pod_token,
+            bundle_path=bundle_path,
+            target_path=target_path,
+            role=cfg.role,
+            bundle_sha=prepare_result.bundle_sha,
+            agent_result=result,
+        )
+        try:
+            events = run_capability_finalize(prepare_result.caps, cap_ctx)
+            # Emit all events returned by capabilities
+            for event in events:
+                emitter.emit(event.type, event.data)
+        except CapabilityError as exc:
+            # Emit events from failed capability (including capability.failed)
+            for event in exc.events:
+                emitter.emit(event.type, event.data)
+            raise
+
+    # Phase 2: S3 artifact upload for changed artifacts
+    if prepare_result.s3 and artifacts_path.exists():
+        new_artifacts = load_artifacts_yaml(artifacts_path)
+        changed = diff_artifacts(prepare_result.old_artifacts, new_artifacts)
+        artifacts_vol = Path("/volumes/artifacts")
+        for name in changed:
+            entry = new_artifacts.artifacts[name]
+            local = artifacts_vol / name
+            try:
+                prepare_result.s3.upload(
+                    local, entry.s3_uri, expected_hash=entry.content_hash
+                )
+            except Exception as exc:
+                logger.warning(f"S3 upload failed for {name!r}: {exc}")
+
+    git_push(bundle_path, cfg.bundle_repo, branch="main")
+    git_push(target_path, cfg.target_repo, branch="main")
+
+    if result.success:
+        emitter.emit("runtime.job.completed", {
+            "job_id": cfg.job_id,
+            "task_id": cfg.task_id,
+            "bundle_sha": prepare_result.bundle_sha,
+            "summary": result.summary,
+            "git_ref": result.git_ref,
+            "published_refs": _build_published_refs(
+                prepare_result.bundle_sha, result.git_ref
+            ),
+        })
+        logger.success(f"[{cfg.job_id}] runtime.job.completed emitted")
+        return True
+    else:
+        emitter.emit("runtime.job.failed", {
+            "job_id": cfg.job_id,
+            "task_id": cfg.task_id,
+            "bundle_sha": prepare_result.bundle_sha,
+            "error": result.error,
+            "stage": "finalize",
+        })
+        logger.error(f"[{cfg.job_id}] runtime.job.failed in finalize: {result.error}")
+        return False
+
+
+def _cleanup_socket(server: socket.socket | None, socket_path: str) -> None:
+    """Clean up socket resources."""
+    if server is not None:
+        try:
+            server.close()
+        except Exception:
+            pass
+        try:
+            os.unlink(socket_path)
+        except FileNotFoundError:
+            pass
+
+
+def _emit_job_failed(
+    cfg: CoordinatorConfig | None,
+    emitter: CoordinatorEmitter | None,
+    prepare_result: PrepareResult | None,
+    bundle_path: Path | None,
+    exc: Exception,
+    stage: str,
+) -> None:
+    """Emit runtime.job.failed event with stage information.
+
+    Handles cases where config/emitter may not be initialized yet.
+    """
+    if emitter is None:
+        # Cannot emit without emitter - just log
+        logger.error(f"Cannot emit runtime.job.failed: emitter not initialized. Error: {exc}")
+        return
+
+    tb = traceback.format_exc()
+    bundle_sha = ""
+    if prepare_result:
+        bundle_sha = prepare_result.bundle_sha
+    elif bundle_path and bundle_path.exists():
+        bundle_sha = read_head_sha(bundle_path)
+
+    job_id = cfg.job_id if cfg else ""
+    task_id = cfg.task_id if cfg else ""
+
+    emitter.emit("runtime.job.failed", {
+        "job_id": job_id,
+        "task_id": task_id,
+        "bundle_sha": bundle_sha,
+        "error": str(exc),
+        "traceback": tb,
+        "stage": stage,
+    })
+
+
 def main() -> None:
+    """Coordinator entry point — orchestrates job lifecycle stages."""
     logger.remove()
     logger.add(sys.stderr, level="INFO", format="<level>{level:<8}</level> {message}")
 
-    cfg = CoordinatorConfig()
-    emitter = CoordinatorEmitter(
-        cfg.pasloe_url, source_id=f"coordinator-{cfg.job_id[:8]}"
-    )
-
-    bundle_path = Path(cfg.bundle_volume)
-    target_path = Path(cfg.target_volume)
-    socket_path = str(Path(cfg.comms_volume) / "agent.sock")
-
-    caps = []
+    prepare_result: PrepareResult | None = None
     server: socket.socket | None = None
-    runtime_completed = False
-    old_artifacts = ArtifactsYaml()
-    artifacts_path = bundle_path / "artifacts.yaml"
+    current_stage = "init"
+    cfg: CoordinatorConfig | None = None
+    emitter: CoordinatorEmitter | None = None
+    bundle_path: Path | None = None
+    target_path: Path | None = None
+    socket_path: str | None = None
 
     try:
-        # ----------------------------------------------------------------
-        # PREPARE
-        # ----------------------------------------------------------------
-        logger.info(f"[{cfg.job_id}] PREPARE: cloning bundle and target")
-
-        git_clone(cfg.bundle_repo, str(bundle_path), branch="main")
-        git_clone(cfg.target_repo, str(target_path))
-
-        bundle_sha = read_head_sha(bundle_path)
-        bundle_yaml = load_bundle_yaml(bundle_path)
-
-        logger.info(
-            f"[{cfg.job_id}] Bundle: {bundle_yaml.name} @ {bundle_sha[:12]}"
+        # Config construction inside try block so ValidationError is caught
+        current_stage = "config"
+        cfg = CoordinatorConfig()
+        # Fail-fast if required POD_* env vars are missing
+        cfg.validate_pod_env()
+        emitter = CoordinatorEmitter(
+            cfg.pasloe_url, source_id=f"coordinator-{cfg.job_id[:8]}"
         )
 
-        # Phase 2: S3 artifact download
-        s3 = build_s3_client_from_env()
-        if s3 and artifacts_path.exists():
-            old_artifacts = load_artifacts_yaml(artifacts_path)
-            artifacts_vol = Path("/volumes/artifacts")
-            artifacts_vol.mkdir(parents=True, exist_ok=True)
-            for name, entry in old_artifacts.artifacts.items():
-                local = artifacts_vol / name
-                try:
-                    s3.download(entry.s3_uri, local, expected_hash=entry.content_hash)
-                except Exception as exc:
-                    logger.warning(f"S3 download failed for {name!r}: {exc}")
+        bundle_path = Path(cfg.bundle_volume)
+        target_path = Path(cfg.target_volume)
+        socket_path = str(Path(cfg.comms_volume) / "agent.sock")
+        artifacts_path = bundle_path / "artifacts.yaml"
 
-        # Load + run capabilities setup
-        # Resolve runtime values with fallback and fail-fast if either is missing.
-        cfg.trenni_api_url = _resolve_trenni_api_url(cfg)
-        cfg.pod_id = _resolve_pod_id(cfg)
-        cfg.pod_token = (cfg.pod_token or os.environ.get("POD_TOKEN", "")).strip()
-        if not cfg.pod_id:
-            raise RuntimeError(
-                "POD_ID is required in Phase 1+ coordinator mode. "
-                "Provide POD_ID or run inside '<pod_id>-coordinator' hostname context."
-            )
-        if not cfg.pod_token:
-            raise RuntimeError(
-                "POD_TOKEN is required in Phase 1+ coordinator mode. "
-                "Trenni issues this token at pod creation; missing it means "
-                "the Coordinator was not launched by Trenni."
-            )
+        # PREPARE stage
+        current_stage = "prepare"
+        prepare_result = _stage_prepare(cfg, bundle_path, target_path, artifacts_path, emitter)
 
-        cap_names = bundle_yaml.environment.capabilities
-        if cap_names:
-            caps = load_capabilities(bundle_path, cap_names)
-            run_capability_setup(
-                caps,
-                job_id=cfg.job_id,
-                trenni_url=cfg.trenni_api_url,
-                pod_token=cfg.pod_token,
-            )
+        # START stage (bind + launch agent)
+        current_stage = "start"
+        server = _stage_start_agent(cfg, prepare_result.bundle_sha, socket_path)
 
-        # ----------------------------------------------------------------
-        # BIND socket BEFORE starting Agent (avoid race condition)
-        # ----------------------------------------------------------------
-        logger.info(f"[{cfg.job_id}] BIND: creating socket at {socket_path}")
-        server = bind_socket(socket_path)
+        # WAIT stage
+        current_stage = "wait"
+        result = _stage_wait(cfg, server, socket_path)
 
-        # ----------------------------------------------------------------
-        # START Agent container via Trenni API
-        # ----------------------------------------------------------------
-        agent_env = _build_agent_env(cfg, bundle_sha)
-        agent_volumes, agent_command = _build_agent_launch(cfg)
-
-        with TrenniContainerClient(cfg.trenni_api_url, pod_token=cfg.pod_token) as trenni:
-            trenni.start_container(
-                name="agent",
-                image=cfg.agent_image,
-                env=agent_env,
-                volumes=agent_volumes,
-                command=agent_command,
-            )
-
-        # ----------------------------------------------------------------
-        # WAIT for Agent completion on pre-bound socket
-        # ----------------------------------------------------------------
-        logger.info(f"[{cfg.job_id}] WAIT: accepting Agent connection on {socket_path}")
-        result = accept_agent_result(
-            server,
-            socket_path,
-            timeout_seconds=cfg.job_timeout_seconds + 300,
+        # FINALIZE stage
+        current_stage = "finalize"
+        success = _stage_finalize(
+            cfg, result, prepare_result, bundle_path, target_path, artifacts_path, emitter
         )
 
-        # ----------------------------------------------------------------
-        # FINALIZE (runtime/finalize layer — failures count toward Job terminal state)
-        # ----------------------------------------------------------------
-        logger.info(f"[{cfg.job_id}] FINALIZE: capability finalize + git push")
-
-        if caps:
-            run_capability_finalize(caps, job_id=cfg.job_id)
-
-        # Phase 2: S3 artifact upload for changed artifacts
-        if s3 and artifacts_path.exists():
-            new_artifacts = load_artifacts_yaml(artifacts_path)
-            changed = diff_artifacts(old_artifacts, new_artifacts)
-            artifacts_vol = Path("/volumes/artifacts")
-            for name in changed:
-                entry = new_artifacts.artifacts[name]
-                local = artifacts_vol / name
-                try:
-                    s3.upload(local, entry.s3_uri, expected_hash=entry.content_hash)
-                except Exception as exc:
-                    logger.warning(f"S3 upload failed for {name!r}: {exc}")
-
-        git_push(bundle_path, cfg.bundle_repo, branch="main")
-        git_push(target_path, cfg.target_repo, branch="main")
-
-        if result.success:
-            emitter.emit("runtime.job.completed", {
-                "job_id": cfg.job_id,
-                "task_id": cfg.task_id,
-                "bundle_sha": bundle_sha,
-                "summary": result.summary,
-                "git_ref": result.git_ref,
-                "published_refs": _build_published_refs(bundle_sha, result.git_ref),
-            })
-            runtime_completed = True
-            logger.success(f"[{cfg.job_id}] runtime.job.completed emitted")
-        else:
-            emitter.emit("runtime.job.failed", {
-                "job_id": cfg.job_id,
-                "task_id": cfg.task_id,
-                "bundle_sha": bundle_sha,
-                "error": result.error,
-            })
-            logger.error(f"[{cfg.job_id}] runtime.job.failed: {result.error}")
+        if not success:
             sys.exit(1)
 
-        # ----------------------------------------------------------------
-        # POST-SUCCESS soft phase (Phase 2 — observation analyzers)
-        # Failures here do NOT change Job terminal state.
-        # ----------------------------------------------------------------
-        if runtime_completed:
-            _run_post_success(cfg, bundle_path, bundle_yaml, bundle_sha, emitter)
+        # POST-SUCCESS soft phase (failures here do NOT affect job terminal state)
+        current_stage = "post_success"
+        _run_post_success(
+            cfg, bundle_path, prepare_result.bundle_yaml, prepare_result.bundle_sha, emitter
+        )
 
     except Exception as exc:
         tb = traceback.format_exc()
-        logger.error(f"[{cfg.job_id}] Coordinator error: {exc}\n{tb}")
-        if not runtime_completed:
-            emitter.emit("runtime.job.failed", {
-                "job_id": cfg.job_id,
-                "task_id": cfg.task_id,
-                "bundle_sha": read_head_sha(bundle_path) if bundle_path.exists() else "",
-                "error": str(exc),
-                "traceback": tb,
-            })
+        job_id_for_log = cfg.job_id if cfg else "unknown"
+        logger.error(f"[{job_id_for_log}] Coordinator error in stage '{current_stage}': {exc}\n{tb}")
+        _emit_job_failed(cfg, emitter, prepare_result, bundle_path, exc, current_stage)
         sys.exit(1)
     finally:
-        if server is not None:
-            try:
-                server.close()
-            except Exception:
-                pass
-            try:
-                os.unlink(socket_path)
-            except FileNotFoundError:
-                pass
-        emitter.close()
+        if server is not None and socket_path is not None:
+            _cleanup_socket(server, socket_path)
+        if emitter is not None:
+            emitter.close()
+
 
 
 def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:

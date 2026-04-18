@@ -1,6 +1,8 @@
 from trenni.job_manager import JobManager
 from trenni.state import JobState
 
+import pytest
+
 
 def _make_manager() -> JobManager:
     return JobManager(
@@ -68,3 +70,55 @@ def test_destroy_job_revokes_token(monkeypatch) -> None:
 
     manager.destroy_job("pod-zap")
     assert manager.resolve_pod_by_token(token) is None
+
+
+def test_coordinator_env_includes_pod_trenni_url(monkeypatch) -> None:
+    """_coordinator_env must inject POD_TRENNI_URL for coordinator fail-fast."""
+    manager = _make_manager()
+    job = _make_job()
+    import trenni.job_manager as jm
+    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
+
+    manager._create_pod("pod-test")
+    env = manager._coordinator_env(job, pod_id="pod-test")
+
+    assert env.get("POD_TRENNI_URL") == "http://trenni:9090"
+
+
+def test_coordinator_env_includes_pod_volume_env_vars(monkeypatch) -> None:
+    """_coordinator_env must inject POD_BUNDLE_VOL, POD_TARGET_VOL, POD_COMMS_VOL."""
+    manager = _make_manager()
+    job = _make_job()
+    import trenni.job_manager as jm
+    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
+
+    manager._create_pod("pod-vols")
+    env = manager._coordinator_env(job, pod_id="pod-vols")
+
+    assert env.get("POD_BUNDLE_VOL") == "pod-vols-bundle-vol"
+    assert env.get("POD_TARGET_VOL") == "pod-vols-target-vol"
+    assert env.get("POD_COMMS_VOL") == "pod-vols-comms-vol"
+
+
+def test_coordinator_env_all_pod_vars_present(monkeypatch) -> None:
+    """All 6 POD_* env vars required by coordinator must be injected."""
+    manager = _make_manager()
+    job = _make_job()
+    import trenni.job_manager as jm
+    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
+
+    manager._create_pod("pod-all")
+    env = manager._coordinator_env(job, pod_id="pod-all")
+
+    # All 6 required POD_* vars
+    required_pod_vars = [
+        "POD_ID",
+        "POD_TOKEN",
+        "POD_TRENNI_URL",
+        "POD_BUNDLE_VOL",
+        "POD_TARGET_VOL",
+        "POD_COMMS_VOL",
+    ]
+    for var in required_pod_vars:
+        assert var in env, f"Missing {var}"
+        assert env[var], f"Empty value for {var}"
