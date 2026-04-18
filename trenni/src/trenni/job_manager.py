@@ -7,10 +7,12 @@ the high-level launch_job / destroy_job interface.
 
 from __future__ import annotations
 
+import os
 import secrets
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 from loguru import logger

@@ -99,3 +99,7 @@ bundle 是独立 repo，需要在 bundle repo 内单独提 PR：
 
 - 这是 smoke test 的**硬依赖**；smoke test 失败首个怀疑点就是 bundle 里缺 `git.py` 或 capability 签名还是老的。
 
+
+## 5. Trenni Lifecycle
+
+start/pause/resume/stop

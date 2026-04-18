@@ -87,7 +87,7 @@ if ! curl -s "${TRENNI_URL}/health" > /dev/null 2>&1; then
     TRENNI_API_PORT=9091 \
     TRENNI_COORDINATOR_IMAGE=localhost/yoitsu-v2-coordinator:dev \
     TRENNI_AGENT_IMAGE=localhost/yoitsu-v2-runner:dev \
-    uv run trenni > "$TRENNI_LOG" 2>&1 &
+    uv run python -m trenni.main > "$TRENNI_LOG" 2>&1 &
     TRENNI_PID=$!
     echo "Trenni PID: $TRENNI_PID (log: $TRENNI_LOG)"
 
