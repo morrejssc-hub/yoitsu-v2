@@ -1,12 +1,21 @@
 """Event type constants and typed payloads for yoitsu-v2.
 
-All events follow the <layer>.<domain>.<state> naming convention and are
-stored in Pasloe's events table with domain-specific detail_* tables.
+All events follow the <source>.<type>.<step> three-part naming convention
+and are stored in Pasloe's events table with domain-specific detail_* tables.
+
+Per event-taxonomy.md §5.1:
+  - `runtime.job.*` → `coordinator.job.*`
+  - `observation.*` → `coordinator.analyzer.*` + `coordinator.stage.*`
+  - `capability.*` → `coordinator.capability.*`
+  - `agent.stage.*` → `coordinator.stage.*` (Scheme A: logical归属)
+  - `agent.job.spawn_request` → split into `agent.job.requested` + `agent.task.requested`
+  - `supervisor.coordinator_post_completion_crash` → `supervisor.job.crashed`
+  - New: `trenni.control_plane.*`, `supervisor.job.queued/dequeued`
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -20,40 +29,55 @@ class EventTypes:
     TRIGGER_MANUAL_RECEIVED = "trigger.manual.received"
     TRIGGER_EXTERNAL_RECEIVED = "trigger.external.received"
 
-    # Supervisor layer (Trenni, Pod lifecycle)
-    SUPERVISOR_JOB_LAUNCHED = "supervisor.job.launched"
-    SUPERVISOR_JOB_FAILED = "supervisor.job.failed"
-    SUPERVISOR_COORDINATOR_POST_COMPLETION_CRASH = "supervisor.coordinator_post_completion_crash"
-
-    # Agent layer (Runner/Agent container)
-    AGENT_JOB_STARTED = "agent.job.started"
-    AGENT_JOB_COMPLETED = "agent.job.completed"
-    AGENT_JOB_FAILED = "agent.job.failed"
-    AGENT_JOB_SPAWN_REQUEST = "agent.job.spawn_request"
-    AGENT_LLM_REQUEST = "agent.llm.request"
-    AGENT_LLM_RESPONSE = "agent.llm.response"
-    AGENT_TOOL_CALLED = "agent.tool.called"
-    AGENT_TOOL_RESULT = "agent.tool.result"
-    AGENT_STAGE_TRANSITION = "agent.stage.transition"
-
-    # Runtime layer (Coordinator, after finalization)
-    RUNTIME_JOB_COMPLETED = "runtime.job.completed"
-    RUNTIME_JOB_FAILED = "runtime.job.failed"
+    # Trenni ControlPlane lifecycle
+    TRENNI_CONTROL_PLANE_STARTED = "trenni.control_plane.started"
+    TRENNI_CONTROL_PLANE_PAUSED = "trenni.control_plane.paused"
+    TRENNI_CONTROL_PLANE_RESUMED = "trenni.control_plane.resumed"
+    TRENNI_CONTROL_PLANE_TERMINATED = "trenni.control_plane.terminated"
 
     # Orchestrator layer (Trenni, Task lifecycle)
     ORCHESTRATOR_TASK_CREATED = "orchestrator.task.created"
     ORCHESTRATOR_TASK_COMPLETED = "orchestrator.task.completed"
     ORCHESTRATOR_TASK_FAILED = "orchestrator.task.failed"
 
-    # Observation layer (Coordinator post-success phase)
-    # Format: observation.<analyzer_name> for results (Trenni counts startswith("observation."))
-    # Diagnostics follow the same prefix so they're excluded by _OBSERVATION_DIAGNOSTICS.
-    OBSERVATION_ANALYZER_FAILED = "observation.analyzer_failed"
-    OBSERVATION_STAGE_TIMEOUT = "observation.stage_timeout"
+    # Supervisor layer (Trenni, Pod lifecycle)
+    SUPERVISOR_JOB_QUEUED = "supervisor.job.queued"
+    SUPERVISOR_JOB_DEQUEUED = "supervisor.job.dequeued"
+    SUPERVISOR_JOB_LAUNCHED = "supervisor.job.launched"
+    SUPERVISOR_JOB_FAILED = "supervisor.job.failed"
+    SUPERVISOR_JOB_CRASHED = "supervisor.job.crashed"
+
+    # Coordinator: stage events
+    COORDINATOR_STAGE_ENTERED = "coordinator.stage.entered"
+    COORDINATOR_STAGE_COMPLETED = "coordinator.stage.completed"
+    COORDINATOR_STAGE_FAILED = "coordinator.stage.failed"
+
+    # Coordinator: capability events
+    COORDINATOR_CAPABILITY_COMPLETED = "coordinator.capability.completed"
+    COORDINATOR_CAPABILITY_FAILED = "coordinator.capability.failed"
+
+    # Coordinator: analyzer events
+    COORDINATOR_ANALYZER_RESULT = "coordinator.analyzer.result"
+    COORDINATOR_ANALYZER_FAILED = "coordinator.analyzer.failed"
+
+    # Coordinator: job terminal events (replaces runtime.job.*)
+    COORDINATOR_JOB_COMPLETED = "coordinator.job.completed"
+    COORDINATOR_JOB_FAILED = "coordinator.job.failed"
+
+    # Agent layer (Runner/Agent container)
+    AGENT_JOB_STARTED = "agent.job.started"
+    AGENT_JOB_COMPLETED = "agent.job.completed"
+    AGENT_JOB_FAILED = "agent.job.failed"
+    AGENT_JOB_REQUESTED = "agent.job.requested"        # split from spawn_request
+    AGENT_TASK_REQUESTED = "agent.task.requested"      # split from spawn_request
+    AGENT_LLM_REQUEST = "agent.llm.request"
+    AGENT_LLM_RESPONSE = "agent.llm.response"
+    AGENT_TOOL_CALLED = "agent.tool.called"
+    AGENT_TOOL_RESULT = "agent.tool.result"
 
 
 # ---------------------------------------------------------------------------
-# Typed event data payloads (used to construct validated dicts for append_event)
+# Typed event data payloads
 # ---------------------------------------------------------------------------
 
 class TriggerManualData(BaseModel):
@@ -108,27 +132,134 @@ class JobFailedData(BaseModel):
     model_config = {"extra": "allow"}
 
 
-class SpawnTask(BaseModel):
-    goal: str
-    role: str
-    bundle_url: str = ""
-    task_id: str = ""
-
-    model_config = {"extra": "allow"}
-
-
-class SpawnRequestData(BaseModel):
-    job_id: str
-    tasks: list[SpawnTask]
-
-    model_config = {"extra": "allow"}
-
-
 class TaskCreatedData(BaseModel):
     task_id: str
     goal: str
     bundle: str = ""
     trigger: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+# --- Coordinator stage payloads ---
+
+class CoordinatorStageData(BaseModel):
+    job_id: str
+    stage: str                # prepare | capabilities | context | agent_loop | finalize | post_success
+    duration_ms: int = 0      # completed/failed 填
+    error: str = ""           # failed 填
+
+    model_config = {"extra": "allow"}
+
+
+# --- Coordinator capability payloads ---
+
+class CoordinatorCapabilityData(BaseModel):
+    job_id: str
+    name: str                 # "git", "s3", "observation", ...
+    phase: str                # "setup" | "finalize"
+    details: dict = {}        # capability-specific extras
+    error: str = ""           # failed 填
+
+    model_config = {"extra": "allow"}
+
+
+# --- Coordinator analyzer payloads ---
+
+class CoordinatorAnalyzerData(BaseModel):
+    job_id: str
+    name: str                 # analyzer name
+    duration_ms: int = 0
+    output: dict = {}         # result 用
+    error: str = ""           # failed 用
+
+    model_config = {"extra": "allow"}
+
+
+# --- Coordinator job failed payload ---
+
+class CoordinatorJobFailedData(BaseModel):
+    job_id: str
+    task_id: str = ""
+    stage: str                # 失败所在阶段
+    error: str = ""
+    traceback: str = ""
+    code: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+# --- Supervisor job lifecycle payloads ---
+
+class SupervisorJobQueuedData(BaseModel):
+    job_id: str
+    task_id: str
+    role: str
+
+    model_config = {"extra": "allow"}
+
+
+class SupervisorJobDequeuedData(BaseModel):
+    job_id: str
+    reason: Literal["launching", "conditions_lost", "cancelled", "requeue"]
+    wait_ms: int
+    detail: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+class SupervisorJobCrashedData(BaseModel):
+    job_id: str
+    pod_id: str
+    exit_code: int
+    phase: str = "post_success"
+
+    model_config = {"extra": "allow"}
+
+
+# --- Agent spawn payloads (split into two types) ---
+
+class JobRequest(BaseModel):
+    role: str
+    sub_goal: str = ""
+    after: list[str] = []
+
+    model_config = {"extra": "allow"}
+
+
+class AgentJobRequestedData(BaseModel):
+    job_id: str
+    jobs: list[JobRequest]
+
+    model_config = {"extra": "allow"}
+
+
+class TaskRequest(BaseModel):
+    goal: str
+    role: str
+    bundle_url: str = ""
+    target_repo: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+class AgentTaskRequestedData(BaseModel):
+    job_id: str
+    tasks: list[TaskRequest]
+
+    model_config = {"extra": "allow"}
+
+
+# --- Tool result payload (with kind field) ---
+
+class AgentToolResultData(BaseModel):
+    job_id: str
+    tool_name: str
+    tool_call_id: str
+    success: bool
+    output: str
+    duration_ms: int | None = None
+    kind: Literal["ok", "argument_error", "runtime_error", "timeout", "unknown_tool"] = "ok"
 
     model_config = {"extra": "allow"}
 
