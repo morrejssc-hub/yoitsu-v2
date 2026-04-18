@@ -330,9 +330,6 @@ def _stage_prepare(
             except Exception as exc:
                 logger.warning(f"S3 download failed for {name!r}: {exc}")
 
-    # Fail-fast if POD_* env vars are missing (must be injected by Trenni)
-    cfg.validate_pod_env()
-
     # Load + run capabilities setup with new contract
     caps: list[Any] = []
     cap_names = bundle_yaml.environment.capabilities
