@@ -26,15 +26,6 @@ from runner.llm import IterationLimitReached, LLMClient
 from runner.socket_client import notify_coordinator
 from runner.tools import ToolDispatcher, build_dispatcher
 
-# The prompt sent when the LLM produces a response with no tool calls,
-# giving it one chance to continue or confirm it's done.
-_IDLE_PROMPT = (
-    "If you have more work to do, continue using tools. "
-    "If you have finished all required work, respond with a brief summary "
-    "and do not call any tools — the job will then complete."
-)
-
-
 class JobTimeoutExceeded(Exception):
     pass
 
@@ -75,7 +66,7 @@ def run_pipeline(config: RunnerConfig) -> None:
         # ----------------------------------------------------------------
         # Stage 1: Preparation
         # ----------------------------------------------------------------
-        _emit_stage(emitter, job_id, "init", "preparation")
+        _emit_stage(emitter, job_id, "init", "prepare")
         logger.info(f"[{job_id}] Stage 1: Preparation")
 
         if not bundle_path.is_dir():
@@ -111,7 +102,7 @@ def run_pipeline(config: RunnerConfig) -> None:
         # ----------------------------------------------------------------
         # Stage 2: Context
         # ----------------------------------------------------------------
-        _emit_stage(emitter, job_id, "preparation", "context")
+        _emit_stage(emitter, job_id, "prepare", "context")
         logger.info(f"[{job_id}] Stage 2: Context")
 
         system_prompt = resolve_system_prompt(spec, bundle_path)
@@ -146,7 +137,7 @@ def run_pipeline(config: RunnerConfig) -> None:
         # ----------------------------------------------------------------
         # Stage 4: Finalization
         # ----------------------------------------------------------------
-        _emit_stage(emitter, job_id, "agent_loop", "finalization")
+        _emit_stage(emitter, job_id, "agent_loop", "finalize")
         logger.info(f"[{job_id}] Stage 4: Finalization")
 
         if spec.finalization_fn:
@@ -239,55 +230,62 @@ def _run_agent_loop(
     tools: ToolDispatcher,
     emitter: TraceEmitter,
 ) -> dict:
-    """Core LLM + tool loop with idle detection.
+    """Core LLM + tool loop with finish_reason-driven termination.
 
     Exits when:
-    - Two consecutive responses with no tool calls (idle detection)
-    - IterationLimitReached
+    - finish_reason == 'stop' and no tool_calls: normal completion
+    - finish_reason == 'tool_calls' but tool_calls empty: retry with guidance
+    - Other finish_reason (length, content_filter, etc.): terminate with summary
+    - IterationLimitReached: partial completion
     """
     messages: list[dict] = [{"role": "user", "content": task_content}]
     system_messages = [{"role": "system", "content": system_prompt}]
-
-    idle_pending = False
-    candidate_summary: str | None = None
 
     try:
         while True:
             response = llm.call(system_messages + messages, tools.schemas())
             messages.append(response.raw_message)
 
-            if not response.tool_calls:
-                text = (response.text or "").strip()
+            # Handle tool calls
+            if response.tool_calls:
+                for tc in response.tool_calls:
+                    result = tools.execute(
+                        tc.name, tc.id, tc.arguments, workspace, job_id
+                    )
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": result.output,
+                    })
+                continue
 
-                if not idle_pending:
-                    # First idle response: give LLM a chance to continue
-                    candidate_summary = text or "Task complete."
-                    idle_pending = True
-                    messages.append({"role": "user", "content": _IDLE_PROMPT})
-                    continue
+            # No tool calls: decide based on finish_reason
+            text = (response.text or "").strip()
 
-                # Second consecutive no-tool response: done
-                summary = candidate_summary or text or "Task complete."
+            if response.finish_reason == "stop":
+                # Normal completion
+                summary = text or "Task complete."
                 return {"summary": summary, "status": "complete", "messages": messages}
 
-            # Tool calls present: reset idle state
-            idle_pending = False
-            candidate_summary = None
-
-            for tc in response.tool_calls:
-                result = tools.execute(
-                    tc.name, tc.id, tc.arguments, workspace, job_id
-                )
+            if response.finish_reason == "tool_calls":
+                # Malformed: declared tool_calls but none parseable
                 messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": result.output,
+                    "role": "user",
+                    "content": "Your last response declared tool_calls but none were parseable — please retry using the proper tool calling API.",
                 })
+                continue
+
+            # Abnormal finish_reason (length, content_filter, etc.): terminate but
+            # surface the reason so callers can distinguish from clean completion.
+            reason = response.finish_reason or "unknown"
+            logger.warning(f"[{job_id}] Agent loop ended with finish_reason={reason!r}")
+            summary = text or f"Terminated: {reason}"
+            return {"summary": summary, "status": reason, "messages": messages}
 
     except IterationLimitReached as exc:
         logger.warning(f"[{job_id}] {exc}")
         return {
-            "summary": candidate_summary or "Iteration limit reached.",
+            "summary": "Iteration limit reached.",
             "status": "partial",
             "messages": messages,
         }
@@ -298,9 +296,11 @@ def _run_agent_loop(
 # ---------------------------------------------------------------------------
 
 def _emit_stage(emitter: TraceEmitter, job_id: str, from_: str, to: str) -> None:
-    emitter.emit_event("agent.stage.transition", job_id=job_id, data={
-        "from_stage": from_,
-        "to_stage": to,
+    # Per event-taxonomy.md §3.5 (Scheme A): runner emits coordinator.stage.*
+    # source = coordinator (logical归属), not agent (physical emitter)
+    emitter.emit_event("coordinator.stage.entered", job_id=job_id, data={
+        "job_id": job_id,
+        "stage": to,
     })
 
 

@@ -1,8 +1,6 @@
 from coordinator.main import (
     CoordinatorConfig,
     _build_agent_launch,
-    _resolve_pod_id,
-    _resolve_trenni_api_url,
 )
 
 
@@ -16,6 +14,11 @@ def test_build_agent_launch_uses_pod_scoped_volumes_and_runner_command() -> None
         goal="ship fix",
         pasloe_url="http://pasloe:8080",
         pod_id="yoitsu-abcd",
+        pod_token="token-xyz",
+        trenni_api_url="http://trenni:9090",
+        bundle_vol_name="yoitsu-abcd-bundle-vol",
+        target_vol_name="yoitsu-abcd-target-vol",
+        comms_vol_name="yoitsu-abcd-comms-vol",
         job_timeout_seconds=120,
     )
 
@@ -49,32 +52,63 @@ def test_build_agent_launch_omits_pasloe_flag_when_url_empty() -> None:
         goal="ship fix",
         pasloe_url="",
         pod_id="yoitsu-abcd",
+        pod_token="token-xyz",
+        trenni_api_url="http://trenni:9090",
+        bundle_vol_name="yoitsu-abcd-bundle-vol",
+        target_vol_name="yoitsu-abcd-target-vol",
+        comms_vol_name="yoitsu-abcd-comms-vol",
     )
 
     _, command = _build_agent_launch(cfg)
     assert "--pasloe-url" not in command
 
 
-def test_resolve_trenni_api_url_uses_default_when_empty() -> None:
+def test_coordinator_config_reads_pod_env_vars(monkeypatch) -> None:
+    """CoordinatorConfig should read POD_* env vars via validation_alias."""
+    monkeypatch.setenv("POD_ID", "pod-from-env")
+    monkeypatch.setenv("POD_TOKEN", "token-from-env")
+    monkeypatch.setenv("POD_TRENNI_URL", "http://trenni-env:9090")
+    monkeypatch.setenv("POD_BUNDLE_VOL", "bundle-vol-from-env")
+    monkeypatch.setenv("POD_TARGET_VOL", "target-vol-from-env")
+    monkeypatch.setenv("POD_COMMS_VOL", "comms-vol-from-env")
+
     cfg = CoordinatorConfig(
         bundle_repo="git@example.com/bundle.git",
         target_repo="git@example.com/target.git",
         job_id="job-123",
-        goal="ship fix",
-        trenni_api_url="",
-        pod_id="yoitsu-abcd",
     )
-    assert _resolve_trenni_api_url(cfg) == "http://127.0.0.1:9090"
+
+    assert cfg.pod_id == "pod-from-env"
+    assert cfg.pod_token == "token-from-env"
+    assert cfg.trenni_api_url == "http://trenni-env:9090"
+    # Volume names are read from POD_*_VOL
+    assert cfg.bundle_vol_name == "bundle-vol-from-env"
+    assert cfg.target_vol_name == "target-vol-from-env"
+    assert cfg.comms_vol_name == "comms-vol-from-env"
+    # Container paths are fixed, not from env
+    assert cfg.bundle_volume == "/volumes/bundle"
+    assert cfg.target_volume == "/volumes/target"
+    assert cfg.comms_volume == "/volumes/comms"
 
 
-def test_resolve_pod_id_from_hostname(monkeypatch) -> None:
+def test_coordinator_config_validate_pod_env_missing_vars() -> None:
+    """validate_pod_env should raise if POD_* vars are missing."""
     cfg = CoordinatorConfig(
         bundle_repo="git@example.com/bundle.git",
         target_repo="git@example.com/target.git",
         job_id="job-123",
-        goal="ship fix",
-        pod_id="",
+        pod_id="",  # Missing
+        pod_token="token-ok",
+        trenni_api_url="http://trenni:9090",
+        bundle_vol_name="bundle-ok",
+        target_vol_name="",  # Missing
+        comms_vol_name="comms-ok",
     )
-    monkeypatch.setenv("POD_ID", "")
-    monkeypatch.setenv("HOSTNAME", "yoitsu-abcdef12-coordinator")
-    assert _resolve_pod_id(cfg) == "yoitsu-abcdef12"
+
+    try:
+        cfg.validate_pod_env()
+        assert False, "Expected RuntimeError"
+    except RuntimeError as exc:
+        assert "POD_ID" in str(exc)
+        assert "POD_TARGET_VOL" in str(exc)
+        assert "POD_TOKEN" not in str(exc)  # Not missing

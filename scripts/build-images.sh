@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 IMAGE_TAG="${1:-dev}"
 PUSH="${2:-}"
 
+cleanup_old_images() {
+    echo "=== Cleaning dangling images left by rebuilds ==="
+    podman image prune -f
+}
+
 echo "=== Building yoitsu-v2 images (tag: ${IMAGE_TAG}) ==="
 
 # Pasloe - event store API
@@ -25,6 +30,8 @@ podman build -f coordinator/Dockerfile -t localhost/yoitsu-v2-coordinator:${IMAG
 # Runner - Agent pipeline executor
 echo ">>> Building runner..."
 podman build -f runner/Dockerfile -t localhost/yoitsu-v2-runner:${IMAGE_TAG} .
+
+cleanup_old_images
 
 echo "=== Build complete ==="
 podman images | grep yoitsu-v2

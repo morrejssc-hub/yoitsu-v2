@@ -1,4 +1,4 @@
-"""Trenni entry point: starts the Container API server + supervisor event loop."""
+"""Trenni entry point: starts the Container API server + orchestrator loop."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ import uvicorn
 from loguru import logger
 
 from trenni.container_api import app, init as init_container_api
-from trenni.pod_manager import PodManager
+from trenni.control_plane import ControlPlane
+from trenni.orchestrator import Orchestrator
 from trenni.settings import TrenniSettings
 from trenni.supervisor import Supervisor
 
@@ -28,20 +29,22 @@ def main() -> None:
 
     settings = TrenniSettings()
 
-    pod_manager = PodManager(
+    supervisor = Supervisor(
         pasloe_url=settings.pasloe_url,
         trenni_url=_runtime_api_url(settings),
         coordinator_image=settings.coordinator_image,
         agent_image=settings.agent_image,
     )
 
-    supervisor = Supervisor(settings, pod_manager)
+    orchestrator = Orchestrator(settings, supervisor)
+    control_plane = ControlPlane(settings, orchestrator)
 
-    # Wire the container API to the live state and pod manager
-    init_container_api(pod_manager, supervisor.state)
+    # Wire the container API to the ControlPlane façade. All forwarding to
+    # Orchestrator (policy) and Supervisor (runtime) flows through that layer.
+    init_container_api(control_plane)
 
-    # Run supervisor in a background thread
-    t = threading.Thread(target=supervisor.run, daemon=True, name="supervisor")
+    # Run the control plane in a background thread.
+    t = threading.Thread(target=control_plane.run, daemon=True, name="control_plane")
     t.start()
 
     logger.info(f"Trenni Container API listening on {settings.api_host}:{settings.api_port}")

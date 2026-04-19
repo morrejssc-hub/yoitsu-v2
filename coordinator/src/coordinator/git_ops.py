@@ -13,10 +13,16 @@ def git_clone(url: str, dest: str, *, branch: str = "main") -> Path:
     dest_path = Path(dest)
     dest_path.mkdir(parents=True, exist_ok=True)
 
+    # Convert local paths to file:// URLs for pygit2 compatibility
+    clone_url = url
+    if not url.startswith(("http://", "https://", "git://", "ssh://", "file://")):
+        # Assume it's a local path
+        clone_url = "file://" + str(Path(url).resolve())
+
     callbacks = pygit2.RemoteCallbacks(credentials=_make_credentials(url))
-    logger.info(f"Cloning {url} → {dest}")
+    logger.info(f"Cloning {clone_url} → {dest}")
     repo = pygit2.clone_repository(
-        url,
+        clone_url,
         str(dest_path),
         checkout_branch=branch,
         callbacks=callbacks,

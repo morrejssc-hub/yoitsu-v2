@@ -11,9 +11,9 @@ import importlib.util
 import inspect
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from loguru import logger
 
@@ -24,6 +24,7 @@ from yoitsu_contracts.bundle import _INJECTED_PARAMS
 class ToolResult:
     success: bool
     output: str
+    kind: Literal["ok", "argument_error", "runtime_error", "timeout", "unknown_tool"] = field(default="ok")
 
 
 # ---------------------------------------------------------------------------
@@ -46,9 +47,9 @@ def _bash(command: str, workspace: str) -> ToolResult:
             timeout=60,
         )
     except subprocess.TimeoutExpired:
-        return ToolResult(success=False, output="Command timed out (60s limit)")
+        return ToolResult(success=False, output="Command timed out (60s limit)", kind="timeout")
     except Exception as exc:
-        return ToolResult(success=False, output=f"Failed to run command: {exc}")
+        return ToolResult(success=False, output=f"Failed to run command: {exc}", kind="runtime_error")
 
     output = (result.stdout + result.stderr)[:8192]
     return ToolResult(success=result.returncode == 0, output=output or "(no output)")
@@ -72,34 +73,94 @@ _bash.__tool_schema__ = {  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
-# Built-in: spawn
+# Built-in: spawn_job — request sibling jobs under same task
 # ---------------------------------------------------------------------------
 
-def _spawn(tasks: list, emitter: object, job_id: str) -> ToolResult:
-    """Request spawning of child jobs to accomplish sub-tasks.
+def _spawn_job(
+    jobs: list, emitter: object, job_id: str
+) -> ToolResult:
+    """Request spawning of sibling jobs under the same parent task.
 
-    Emits agent.job.spawn_request with a `tasks` list; Trenni's supervisor
-    consumes this to create child Jobs.
+    Emits agent.job.requested with a `jobs` list; each job inherits
+    bundle/target from the parent. Optional `after` field for in-batch deps.
     """
-    if not isinstance(tasks, list):
-        return ToolResult(success=False, output="spawn(): tasks must be a list of {goal, role} dicts")
+    if not isinstance(jobs, list):
+        return ToolResult(success=False, output="spawn_job(): jobs must be a list", kind="argument_error")
 
     from runner.emit import TraceEmitter
     if isinstance(emitter, TraceEmitter):
-        emitter.emit_event("agent.job.spawn_request", job_id=job_id, data={"tasks": tasks})
+        emitter.emit_event("agent.job.requested", job_id=job_id, data={"jobs": jobs})
 
     return ToolResult(
         success=True,
-        output=f"Spawn request submitted for {len(tasks)} task(s).",
+        output=f"Spawn request submitted for {len(jobs)} sibling job(s).",
     )
 
 
-_spawn.__is_tool__ = True  # type: ignore[attr-defined]
-_spawn.__tool_schema__ = {  # type: ignore[attr-defined]
+_spawn_job.__is_tool__ = True  # type: ignore[attr-defined]
+_spawn_job.__tool_schema__ = {  # type: ignore[attr-defined]
     "type": "function",
     "function": {
-        "name": "spawn",
-        "description": "Request spawning of child jobs to accomplish sub-tasks in parallel.",
+        "name": "spawn_job",
+        "description": "Request spawning of sibling jobs under the same parent task. Each job inherits bundle/target from the parent.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "jobs": {
+                    "type": "array",
+                    "description": "List of jobs to spawn",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "role": {"type": "string"},
+                            "sub_goal": {"type": "string"},
+                            "after": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Roles to wait for before launching",
+                            },
+                        },
+                        "required": ["role"],
+                    },
+                },
+            },
+            "required": ["jobs"],
+        },
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Built-in: spawn_task — request a new independent task
+# ---------------------------------------------------------------------------
+
+def _spawn_task(
+    tasks: list, emitter: object, job_id: str
+) -> ToolResult:
+    """Request spawning of new independent tasks.
+
+    Emits agent.task.requested with a full `tasks` list including goal, role,
+    bundle_url, and target_repo.
+    """
+    if not isinstance(tasks, list):
+        return ToolResult(success=False, output="spawn_task(): tasks must be a list", kind="argument_error")
+
+    from runner.emit import TraceEmitter
+    if isinstance(emitter, TraceEmitter):
+        emitter.emit_event("agent.task.requested", job_id=job_id, data={"tasks": tasks})
+
+    return ToolResult(
+        success=True,
+        output=f"Spawn request submitted for {len(tasks)} new task(s).",
+    )
+
+
+_spawn_task.__is_tool__ = True  # type: ignore[attr-defined]
+_spawn_task.__tool_schema__ = {  # type: ignore[attr-defined]
+    "type": "function",
+    "function": {
+        "name": "spawn_task",
+        "description": "Request spawning of new independent tasks with full spec (goal, role, bundle_url, target_repo).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -111,6 +172,8 @@ _spawn.__tool_schema__ = {  # type: ignore[attr-defined]
                         "properties": {
                             "goal": {"type": "string"},
                             "role": {"type": "string"},
+                            "bundle_url": {"type": "string"},
+                            "target_repo": {"type": "string"},
                         },
                         "required": ["goal", "role"],
                     },
@@ -128,7 +191,8 @@ _spawn.__tool_schema__ = {  # type: ignore[attr-defined]
 
 BUILTIN_TOOLS: dict[str, Callable] = {
     "bash": _bash,
-    "spawn": _spawn,
+    "spawn_job": _spawn_job,
+    "spawn_task": _spawn_task,
 }
 
 
@@ -175,6 +239,57 @@ def load_bundle_tools(bundle_path: Path, requested: list[str]) -> dict[str, Call
 
 
 # ---------------------------------------------------------------------------
+# Argument validation
+# ---------------------------------------------------------------------------
+
+_TYPE_MAP: dict[str, type | tuple[type, ...]] = {
+    "string": str,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+    "integer": int,   # handled specially to exclude bool
+    "number": (int, float),  # handled specially to exclude bool
+}
+
+
+def _validate_args(schema: dict, args: object) -> tuple[bool, str]:
+    """Lightweight arg validation against a tool's JSON schema. No external deps."""
+    if not isinstance(args, dict):
+        return False, f"arguments must be a JSON object, got {type(args).__name__}"
+
+    try:
+        params = schema["function"]["parameters"]
+    except (KeyError, TypeError):
+        return True, ""
+
+    required: list[str] = params.get("required", [])
+    properties: dict = params.get("properties", {})
+
+    for field_name in required:
+        if field_name not in args:
+            return False, f"missing required field: {field_name}"
+
+    for field_name, value in args.items():
+        prop = properties.get(field_name)
+        if not prop:
+            continue
+        expected = prop.get("type")
+        if not expected:
+            continue
+        if expected == "integer":
+            if isinstance(value, bool) or not isinstance(value, int):
+                return False, f"wrong type for {field_name}: expected integer"
+        elif expected == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False, f"wrong type for {field_name}: expected number"
+        elif expected in _TYPE_MAP:
+            if not isinstance(value, _TYPE_MAP[expected]):
+                return False, f"wrong type for {field_name}: expected {expected}"
+
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
 
@@ -213,35 +328,46 @@ class ToolDispatcher:
                 "arguments_preview": str(args)[:256],
             })
 
+        duration_ms = 0
         func = self._tools.get(name)
         if func is None:
-            result = ToolResult(success=False, output=f"Unknown tool: {name!r}")
+            result = ToolResult(success=False, output=f"[unknown_tool] Unknown tool: {name!r}", kind="unknown_tool")
         else:
-            start_ns = time.monotonic_ns()
-            try:
-                sig = inspect.signature(func)
-                kwargs = dict(args)
-                if "workspace" in sig.parameters:
-                    kwargs["workspace"] = workspace
-                if "emitter" in sig.parameters:
-                    kwargs["emitter"] = self._emitter
-                if "job_id" in sig.parameters:
-                    kwargs["job_id"] = job_id
-                raw = func(**kwargs)
-                if isinstance(raw, ToolResult):
-                    result = raw
-                else:
-                    result = ToolResult(success=True, output=str(raw))
-            except Exception as exc:
-                result = ToolResult(success=False, output=f"Tool error: {exc}")
-            duration_ms = (time.monotonic_ns() - start_ns) // 1_000_000
+            valid, msg = _validate_args(getattr(func, "__tool_schema__", {}), args)
+            if not valid:
+                result = ToolResult(success=False, output=f"[argument_error] {msg}", kind="argument_error")
+            else:
+                start_ns = time.monotonic_ns()
+                try:
+                    sig = inspect.signature(func)
+                    kwargs = dict(args)
+                    if "workspace" in sig.parameters:
+                        kwargs["workspace"] = workspace
+                    if "emitter" in sig.parameters:
+                        kwargs["emitter"] = self._emitter
+                    if "job_id" in sig.parameters:
+                        kwargs["job_id"] = job_id
+                    raw = func(**kwargs)
+                    if isinstance(raw, ToolResult):
+                        result = raw
+                        # Fallback: tools that return ToolResult(success=False) without setting
+                        # kind still carry kind="ok" (the dataclass default). Reclassify so
+                        # callers and traces always see a meaningful kind on failures.
+                        if not result.success and result.kind == "ok":
+                            result = ToolResult(success=False, output=result.output, kind="runtime_error")
+                    else:
+                        result = ToolResult(success=True, output=str(raw), kind="ok")
+                except Exception as exc:
+                    result = ToolResult(success=False, output=f"[runtime_error] Tool error: {exc}", kind="runtime_error")
+                duration_ms = (time.monotonic_ns() - start_ns) // 1_000_000
 
         if emitter:
             emitter.emit_event("agent.tool.result", job_id=job_id, data={
                 "tool_name": name,
                 "call_id": call_id,
                 "success": result.success,
-                "duration_ms": duration_ms if func else 0,
+                "kind": result.kind,
+                "duration_ms": duration_ms,
                 "output_preview": result.output[:512],
             })
 

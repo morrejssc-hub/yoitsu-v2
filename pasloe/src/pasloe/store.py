@@ -81,8 +81,8 @@ async def append_event(
 def _route_to_detail(db: AsyncSession, event_id: str, event_type: str, data: dict) -> None:
     from pasloe.domains import discover_domains, domain_from_event_type
     domains = discover_domains()
-    # observation.* events use first segment as layer; route by "observation" domain
-    if event_type.startswith("observation."):
+    # coordinator.analyzer.* events route to the observation domain
+    if event_type.startswith("coordinator.analyzer."):
         domain_name = "observation"
     else:
         domain_name = domain_from_event_type(event_type)

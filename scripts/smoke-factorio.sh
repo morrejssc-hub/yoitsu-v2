@@ -7,6 +7,11 @@ cd "$(dirname "$0")/.."
 
 echo "=== Yoitsu-v2 Factorio Smoke Test ==="
 
+# Load .env for GIT_TOKEN and LLM credentials
+if [ -f .env ]; then
+    set -a; source .env; set +a
+fi
+
 # Parse args
 SKIP_BUILD="${SKIP_BUILD:-}"
 CLEANUP="${CLEANUP:-1}"
@@ -17,49 +22,22 @@ if [ -z "$SKIP_BUILD" ]; then
     ./scripts/build-images.sh dev
 fi
 
-# Create temporary git remotes for the bundle and target repos.
-WORKDIR=$(mktemp -d)
-SRC_DIR="$WORKDIR/factorio-bundle-src"
-BUNDLE_URL="$WORKDIR/factorio-bundle.git"
-TARGET_REPO="$WORKDIR/factorio-target.git"
+# GitHub HTTPS URLs (GIT_TOKEN injected into coordinator env by supervisor)
+BUNDLE_URL="https://github.com/morrejssc-hub/factorio-bundle.git"
+TARGET_REPO="https://github.com/morrejssc-hub/factorio-bundle.git"
 
-echo ">>> Creating temporary bundle copy..."
-cp -r factorio-bundle "$SRC_DIR"
-cd "$SRC_DIR"
-
-# Ensure the copied bundle is a usable repo snapshot, whether the source was a
-# plain directory or an existing standalone repo.
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git init -b main
-fi
-git config user.email "agent@yoitsu.local"
-git config user.name "Yoitsu"
-git add -A
-if git rev-parse --verify HEAD >/dev/null 2>&1; then
-    if [ -n "$(git status --short)" ]; then
-        git commit -m "Snapshot factorio-bundle for smoke test"
-    fi
-else
-    git commit -m "Initial factorio-bundle"
-fi
-git clone --bare "$SRC_DIR" "$BUNDLE_URL"
-git clone --bare "$SRC_DIR" "$TARGET_REPO"
-
-cd /var/shared/project/yoitsu-v2
-
-echo ">>> Bundle remote ready at: $BUNDLE_URL"
-echo ">>> Target remote ready at: $TARGET_REPO"
+echo ">>> Bundle remote: $BUNDLE_URL"
+echo ">>> Target remote: $TARGET_REPO"
 
 # Start Pasloe (if not running)
 echo ">>> Checking Pasloe..."
 if ! curl -s http://127.0.0.1:8080/health > /dev/null 2>&1; then
     echo "Pasloe not running, starting via uv..."
     PASLOE_LOG=$(mktemp)
-    uv run uvicorn pasloe.app:app --host 127.0.0.1 --port 8080 > "$PASLOE_LOG" 2>&1 &
+    (cd pasloe && uv run uvicorn pasloe.app:app --host 127.0.0.1 --port 8080) > "$PASLOE_LOG" 2>&1 &
     PASLOE_PID=$!
     echo "Pasloe PID: $PASLOE_PID (log: $PASLOE_LOG)"
 
-    # Wait for Pasloe to be ready
     for i in {1..30}; do
         if curl -s http://127.0.0.1:8080/health > /dev/null 2>&1; then
             echo "Pasloe ready after ${i}s"
@@ -87,11 +65,10 @@ if ! curl -s "${TRENNI_URL}/health" > /dev/null 2>&1; then
     TRENNI_API_PORT=9091 \
     TRENNI_COORDINATOR_IMAGE=localhost/yoitsu-v2-coordinator:dev \
     TRENNI_AGENT_IMAGE=localhost/yoitsu-v2-runner:dev \
-    uv run trenni > "$TRENNI_LOG" 2>&1 &
+    uv run python -m trenni.main > "$TRENNI_LOG" 2>&1 &
     TRENNI_PID=$!
     echo "Trenni PID: $TRENNI_PID (log: $TRENNI_LOG)"
 
-    # Wait for Trenni to be ready
     for i in {1..30}; do
         if curl -s "${TRENNI_URL}/health" > /dev/null 2>&1; then
             echo "Trenni ready after ${i}s"
@@ -142,7 +119,6 @@ uv run yoitsu status --task-id "$TASK_ID"
 
 # Cleanup
 if [ "$CLEANUP" = "1" ]; then
-    rm -rf "$WORKDIR"
     if [ -n "$PASLOE_PID" ]; then
         echo ">>> Stopping Pasloe (PID: $PASLOE_PID)..."
         kill "$PASLOE_PID" 2>/dev/null || true

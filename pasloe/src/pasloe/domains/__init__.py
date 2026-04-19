@@ -49,6 +49,16 @@ def discover_domains() -> dict[str, EventDomain]:
     from pasloe.domains.llm import domain as llm_domain
     from pasloe.domains.tools import domain as tools_domain
     from pasloe.domains.observations import domain as observations_domain
+    from pasloe.domains.stages import domain as stages_domain
+    from pasloe.domains.capabilities import domain as capabilities_domain
 
-    domains = [jobs_domain, tasks_domain, llm_domain, tools_domain, observations_domain]
+    domains = [
+        jobs_domain,
+        tasks_domain,
+        llm_domain,
+        tools_domain,
+        observations_domain,
+        stages_domain,
+        capabilities_domain,
+    ]
     return {d.model_name: d for d in domains}

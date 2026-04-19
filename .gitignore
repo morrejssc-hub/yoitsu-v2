@@ -19,3 +19,9 @@ smoke-bundle/
 
 # Local assistant metadata
 .claude/
+
+# ref
+pi-mono/
+.pi-codex/
+.pi/
+.worktrees/

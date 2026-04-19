@@ -1,462 +1,288 @@
-"""Trenni event consumer + scheduling engine.
+"""Job lifecycle management: pod create + coordinator boot + watcher.
 
-Runs in a background thread. Polls Pasloe for new events, applies them
-to TrenniState, launches pending Jobs, and performs supervisor backfill.
+Backend: Podman CLI via subprocess. Owns pod-scoped credentials and the
+mapping pod_id → coordinator container, so the Orchestrator only sees
+the high-level launch_job / destroy_job interface.
 """
 
 from __future__ import annotations
 
+import os
+import secrets
+import subprocess
+import threading
 import time
-import uuid
+from pathlib import Path
+from typing import Callable
 
 from loguru import logger
 
-from yoitsu_contracts.client import PasloeClient
+from trenni.state import JobState
 
-from trenni.pod_manager import PodManager
-from trenni.settings import TrenniSettings
-from trenni.state import (
-    JobState,
-    TaskState,
-    TrenniState,
-    _OBSERVATION_DIAGNOSTICS,
-    add_job_to_state,
-    apply,
-    synthesize_job_terminal,
-)
+
+def _run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
+    """Run a podman command. Logs and raises on failure."""
+    cmd = ["podman"] + args
+    logger.debug(f"$ {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise RuntimeError(
+            f"podman {args[0]} failed (rc={result.returncode}): {result.stderr.strip()}"
+        )
+    return result
 
 
 class Supervisor:
-    def __init__(self, settings: TrenniSettings, pod_manager: PodManager) -> None:
-        self._settings = settings
-        self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
-        self._pod = pod_manager
-        self.state = TrenniState()
-        # task IDs for which orchestrator.task.created has been emitted to Pasloe
-        self._emitted_task_events: set[str] = set()
-        # task IDs for which orchestrator.task.completed/failed has been emitted
-        self._emitted_task_terminals: set[str] = set()
-        # job_id → (monotonic exit time, coordinator exit code)
-        self._pod_exit_times: dict[str, tuple[float, int]] = {}
-        # pod_id → coordinator container name
+    def __init__(
+        self,
+        *,
+        pasloe_url: str,
+        trenni_url: str,
+        coordinator_image: str,
+        agent_image: str,
+    ) -> None:
+        self._pasloe_url = pasloe_url
+        self._trenni_url = trenni_url
+        self._coordinator_image = coordinator_image
+        self._agent_image = agent_image
+        # Per-pod bearer tokens. Coordinator receives its token via POD_TOKEN
+        # env; container_api uses resolve_pod_by_token() for inbound auth.
+        # In-memory only — Trenni crash means all pods die anyway.
+        self._token_to_pod: dict[str, str] = {}
+        self._pod_to_token: dict[str, str] = {}
+        # pod_id → coordinator container name (used by watcher).
         self._coordinator_containers: dict[str, str] = {}
-        # bundle_url → BundleObservation config cache
-        self._bundle_observation_config: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
-    # Public API
+    # High-level: Orchestrator calls these.
     # ------------------------------------------------------------------
 
-    def rebuild_state(self) -> None:
-        """Full replay from the beginning of the event log (crash recovery)."""
-        logger.info("Rebuilding state from event log…")
-        cursor = None
-        count = 0
-        while True:
-            events, cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
-            for event in events:
-                apply(self.state, event)
-                etype = event.get("type", "")
-                if etype == "orchestrator.task.created":
-                    tid = (event.get("data") or {}).get("task_id", "")
-                    if tid:
-                        self._emitted_task_events.add(tid)
-                elif etype in ("orchestrator.task.completed", "orchestrator.task.failed"):
-                    tid = (event.get("data") or {}).get("task_id", "")
-                    if tid:
-                        self._emitted_task_terminals.add(tid)
-                self._dispatch(event, replay=True)
-            count += len(events)
-            if not cursor:
-                break
-        logger.info(
-            f"State rebuilt: {len(self.state.tasks)} tasks, "
-            f"{len(self.state.jobs)} jobs, {count} events replayed"
-        )
+    def launch_job(
+        self,
+        job: JobState,
+        *,
+        on_exit: Callable[[str, str, int], None],
+        emit_event: Callable[[str, dict], None] | None = None,
+    ) -> str:
+        """Create the pod, start its Coordinator, and begin watching for exit.
 
-    def run(self) -> None:
-        """Main event loop. Blocks forever."""
-        self.rebuild_state()
-        self._pasloe.register_source(metadata={"component": "trenni"})
-        logger.info("Trenni supervisor running")
-
-        while True:
-            try:
-                self._tick()
-            except Exception as exc:
-                logger.error(f"Supervisor tick error: {exc}")
-            time.sleep(self._settings.poll_interval_seconds)
-
-    # ------------------------------------------------------------------
-    # Internal
-    # ------------------------------------------------------------------
-
-    def _tick(self) -> None:
-        events, _ = self._pasloe.poll_events(cursor=self.state.cursor)
-        for event in events:
-            apply(self.state, event)
-            self._dispatch(event, replay=False)
-        self._launch_ready_jobs()
-        self._backfill_supervisor_terminals()
-        self._emit_pending_task_terminals()
-
-    def _dispatch(self, event: dict, *, replay: bool) -> None:
-        """Handle side effects for specific event types."""
-        event_type: str = event.get("type", "")
-
-        if event_type in ("trigger.manual.received", "trigger.external.received"):
-            self._handle_trigger(event)
-
-        elif event_type == "agent.job.spawn_request":
-            self._handle_spawn_request(event)
-
-        elif (
-            not replay
-            and event_type.startswith("observation.")
-            and event_type not in _OBSERVATION_DIAGNOSTICS
-        ):
-            data: dict = event.get("data") or {}
-            self._check_observation_threshold(data)
-
-    def _handle_trigger(self, event: dict) -> None:
-        """Create Task + root Job for a trigger event (idempotent)."""
-        data, event_id = self._event_payload(event)
-        task_id = data.get("task_id") or ""
-        if not task_id:
-            task_id = self._stable_id("task", "trigger", event_id, data.get("goal", ""))
-        bundle_url = data.get("bundle_url", "")
-        target_repo = data.get("target_repo") or bundle_url
-        goal = data.get("goal", "")
-        role = data.get("role", "worker")
-
-        # Emit task created (idempotent: apply() already populated state.tasks,
-        # so check _emitted_task_events instead)
-        if task_id not in self._emitted_task_events:
-            self._pasloe.append_event("orchestrator.task.created", data={
-                "task_id": task_id,
-                "goal": goal,
-                "bundle": bundle_url,
-                "trigger": "manual",
-            })
-            self._emitted_task_events.add(task_id)
-            if task_id not in self.state.tasks:
-                self.state.tasks[task_id] = TaskState(
-                    task_id=task_id, goal=goal, bundle_url=bundle_url
-                )
-
-        # Idempotent: skip if task already has jobs
-        if self.state.tasks[task_id].jobs:
-            return
-
-        job_id = self._stable_id("job", "root", task_id, role)
-        add_job_to_state(
-            self.state,
-            job_id=job_id,
-            task_id=task_id,
-            role=role,
-            bundle_url=bundle_url,
-            target_repo=target_repo,
-            goal=goal,
-        )
-        logger.info(f"Created Job {job_id[:8]} for Task {task_id[:8]} role={role!r}")
-
-    def _handle_spawn_request(self, event: dict) -> None:
-        """Create child Jobs from an agent.job.spawn_request event."""
-        data, event_id = self._event_payload(event)
-        parent_job_id = data.get("job_id", "")
-        parent_job = self.state.jobs.get(parent_job_id)
-        tasks = data.get("tasks") or []
-
-        for index, task_spec in enumerate(tasks):
-            goal = task_spec.get("goal", "")
-            role = task_spec.get("role", "worker")
-            bundle_url = task_spec.get("bundle_url", "")
-            if not bundle_url and parent_job:
-                bundle_url = parent_job.bundle_url
-            target_repo = task_spec.get("target_repo", "")
-            if not target_repo and parent_job:
-                target_repo = parent_job.target_repo
-            if not target_repo:
-                target_repo = bundle_url
-
-            task_id = task_spec.get("task_id") or self._stable_id(
-                "task",
-                "spawn",
-                event_id,
-                str(index),
-                parent_job_id,
-                goal,
-                role,
-                bundle_url,
-                target_repo,
-            )
-            job_id = self._stable_id("job", "spawn", task_id, role)
-
-            if task_id not in self._emitted_task_events:
-                self._pasloe.append_event("orchestrator.task.created", data={
-                    "task_id": task_id,
-                    "goal": goal,
-                    "bundle": bundle_url,
-                    "trigger": f"spawn_from_{parent_job_id[:8]}",
-                })
-                self._emitted_task_events.add(task_id)
-                if task_id not in self.state.tasks:
-                    self.state.tasks[task_id] = TaskState(
-                        task_id=task_id, goal=goal, bundle_url=bundle_url
-                    )
-
-            add_job_to_state(
-                self.state,
-                job_id=job_id,
-                task_id=task_id,
-                role=role,
-                bundle_url=bundle_url,
-                target_repo=target_repo,
-                goal=goal,
-            )
-            logger.info(
-                f"Spawned Job {job_id[:8]} task={task_id[:8]} role={role!r} "
-                f"from {parent_job_id[:8]}"
-            )
-
-    def _get_observation_thresholds(self, bundle_url: str) -> tuple[int, int]:
-        """Get observation accumulate threshold and cooldown (seconds) from bundle.
-
-        Returns (accumulate, cooldown_seconds). Uses defaults if bundle.yaml unavailable.
+        Raises on any setup failure. On success, emits supervisor.job.launched
+        via emit_event (if provided) — keeping the emitter co-located with the
+        pod lifecycle operation. The failure path (supervisor.job.failed) remains
+        in Orchestrator since it catches the exception from this call.
         """
-        # Check cache first
-        if bundle_url in self._bundle_observation_config:
-            cfg = self._bundle_observation_config[bundle_url]
-            return cfg.get("accumulate", 20), cfg.get("cooldown_seconds", 30 * 60)
-
-        # Default thresholds
-        default_accumulate = 20
-        default_cooldown = 30 * 60  # 30 minutes
-
-        # Try to fetch bundle.yaml from GitHub raw URL
-        import urllib.request
-        import yaml
-
-        raw_url = None
-        if bundle_url.startswith("https://github.com/"):
-            # Convert https://github.com/org/repo.git to raw URL
-            # Pattern: https://raw.githubusercontent.com/org/repo/main/bundle.yaml
-            parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
-            if len(parts) >= 2:
-                org, repo = parts[0], parts[1]
-                raw_url = f"https://raw.githubusercontent.com/{org}/{repo}/main/bundle.yaml"
-
-        if raw_url:
-            try:
-                req = urllib.request.Request(raw_url)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    raw = yaml.safe_load(resp.read()) or {}
-                obs_cfg = raw.get("observation", {})
-                accumulate = obs_cfg.get("accumulate", default_accumulate)
-                cooldown_minutes = obs_cfg.get("cooldown_minutes", 30)
-                cooldown_seconds = cooldown_minutes * 60
-                self._bundle_observation_config[bundle_url] = {
-                    "accumulate": accumulate,
-                    "cooldown_seconds": cooldown_seconds,
-                }
-                logger.info(f"Cached observation config for {bundle_url}: "
-                            f"accumulate={accumulate}, cooldown={cooldown_minutes}min")
-                return accumulate, cooldown_seconds
-            except Exception as exc:
-                logger.warning(f"Could not fetch bundle.yaml from {raw_url}: {exc}")
-
-        # Fallback to defaults
-        self._bundle_observation_config[bundle_url] = {
-            "accumulate": default_accumulate,
-            "cooldown_seconds": default_cooldown,
-        }
-        return default_accumulate, default_cooldown
-
-    def _check_observation_threshold(self, data: dict) -> None:
-        """Spawn a Review Task if observation accumulation threshold is reached."""
-        job_id = data.get("job_id", "")
-        job = self.state.jobs.get(job_id)
-        if not job:
-            return
-        bundle_url = job.bundle_url
-        if not bundle_url:
-            return
-
-        count = self.state.bundle_observations.get(bundle_url, 0)
-        last_review = self.state.bundle_last_review.get(bundle_url, 0.0)
-
-        # Read thresholds from bundle config
-        accumulate_threshold, cooldown_seconds = self._get_observation_thresholds(bundle_url)
-
-        if count >= accumulate_threshold and time.monotonic() - last_review > cooldown_seconds:
-            self._spawn_review_task(bundle_url)
-            self.state.bundle_observations[bundle_url] = 0
-            self.state.bundle_last_review[bundle_url] = time.monotonic()
-
-    def _spawn_review_task(self, bundle_url: str) -> None:
-        task_id = str(uuid.uuid4())
-        job_id = str(uuid.uuid4())
-        goal = f"Review recent observations and suggest improvements for bundle"
-
-        self._pasloe.append_event("orchestrator.task.created", data={
-            "task_id": task_id,
-            "goal": goal,
-            "bundle": bundle_url,
-            "trigger": "observation_threshold",
-        })
-        self.state.tasks[task_id] = TaskState(
-            task_id=task_id, goal=goal, bundle_url=bundle_url
-        )
-        add_job_to_state(
-            self.state,
-            job_id=job_id,
-            task_id=task_id,
-            role="optimizer",
-            bundle_url=bundle_url,
-            target_repo=bundle_url,
-            goal=goal,
-        )
-        logger.info(
-            f"Spawned Review Task {task_id[:8]} (optimizer) for bundle {bundle_url}"
-        )
-
-    def _launch_ready_jobs(self) -> None:
-        """Launch all pending Jobs."""
-        for job in list(self.state.jobs.values()):
-            if job.status == "pending":
-                self._launch_job(job)
-
-    def _launch_job(self, job: JobState) -> None:
-        pod_id = f"yoitsu-{job.job_id[:12]}"
-        try:
-            self._pod.create_pod(pod_id)
-            job.pod_id = pod_id
-            coordinator_name = self._pod.start_coordinator(pod_id, job)
-            self._coordinator_containers[pod_id] = coordinator_name
-
-            self._pasloe.append_event("supervisor.job.launched", data={
+        pod_id = self._pod_id_for_job(job.job_id)
+        self._create_pod(pod_id)
+        coordinator_name = self._start_coordinator(pod_id, job)
+        self._coordinator_containers[pod_id] = coordinator_name
+        self._watch_pod_async(pod_id, job.job_id, coordinator_name, on_exit=on_exit)
+        if emit_event is not None:
+            emit_event("supervisor.job.launched", {
                 "job_id": job.job_id,
                 "task_id": job.task_id,
                 "pod_id": pod_id,
                 "role": job.role,
             })
-            job.status = "active"
+        return pod_id
 
-            self._pod.watch_pod_async(
-                pod_id, job.job_id, coordinator_name,
-                on_exit=self._on_pod_exit,
-            )
-            logger.info(f"Launched Job {job.job_id[:8]} in pod {pod_id}")
-        except Exception as exc:
-            logger.error(f"Failed to launch Job {job.job_id[:8]}: {exc}")
-            self._pasloe.append_event("supervisor.job.failed", data={
-                "job_id": job.job_id,
-                "task_id": job.task_id,
-                "pod_id": pod_id,
-                "reason": f"launch_failed: {exc}",
-            })
-            job.status = "failed"
-            job.cause = "supervisor"
+    def destroy_job(self, pod_id: str) -> None:
+        """Tear down the pod and revoke its credentials."""
+        _run(["pod", "stop", pod_id, "--time", "10"], check=False)
+        _run(["pod", "rm", "-f", pod_id], check=False)
+        self._coordinator_containers.pop(pod_id, None)
+        self._revoke_pod_token(pod_id)
+        logger.info(f"Destroyed pod: {pod_id}")
 
-    def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
-        """Called by pod_manager background thread when Coordinator exits."""
-        logger.info(f"Pod {pod_id} exited (job={job_id[:8]}, code={exit_code})")
-        self._pod_exit_times[job_id] = (time.monotonic(), exit_code)
+    # ------------------------------------------------------------------
+    # Container primitives: container_api forwards Coordinator requests here.
+    # ------------------------------------------------------------------
 
-    def _backfill_supervisor_terminals(self) -> None:
-        """After the backfill window, emit supervisor terminal events for jobs
-        whose pods exited without a proper runtime.* terminal event."""
-        now = time.monotonic()
-        window = self._settings.supervisor_backfill_seconds
-        to_remove: list[str] = []
+    def start_container_in_pod(
+        self,
+        pod_id: str,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        volumes: list[str],
+        command: list[str] | None = None,
+        ports: list[str] | None = None,
+    ) -> str:
+        """Start an arbitrary container in a pod."""
+        container_name = f"{pod_id}-{name}"
+        args = [
+            "run", "--detach",
+            "--pod", pod_id,
+            "--name", container_name,
+        ]
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+        for v in volumes:
+            args += ["-v", v]
+        for p in (ports or []):
+            args += ["-p", p]
+        args.append(image)
+        if command:
+            args += command
 
-        for job_id, (exit_time, exit_code) in list(self._pod_exit_times.items()):
-            if now - exit_time < window:
-                continue
+        _run(args)
+        logger.info(f"Started container {name!r} in pod {pod_id}")
+        return container_name
 
-            job = self.state.jobs.get(job_id)
-            if job is None:
-                to_remove.append(job_id)
-                continue
+    def get_container_status(self, pod_id: str, container_id: str) -> dict:
+        """Return {state, exit_code?} for a container."""
+        result = _run(
+            ["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container_id],
+            check=False,
+        )
+        if result.returncode != 0:
+            return {"state": "unknown"}
+        parts = result.stdout.strip().split()
+        state = parts[0] if parts else "unknown"
+        exit_code = int(parts[1]) if len(parts) > 1 else None
+        if state in ("running",):
+            return {"state": "running"}
+        return {"state": "exited", "exit_code": exit_code}
 
-            # Query Pasloe for what terminal events arrived for this job
-            job_events = self._pasloe.query_job_events(job_id)
-            event_types = {e.get("event_type", "") for e in job_events}
+    def stop_container(self, pod_id: str, container_id: str) -> bool:
+        """Stop and remove a container. Returns True iff rm succeeded.
 
-            has_runtime_completed = "runtime.job.completed" in event_types
-            has_any_terminal = bool(
-                event_types & {"runtime.job.completed", "runtime.job.failed", "agent.job.failed"}
-            )
+        A False return means the container did not exist or removal failed —
+        callers relying on this for audit emission must not treat it as
+        a successful stop.
+        """
+        _run(["stop", container_id], check=False)
+        rm = _run(["rm", "-f", container_id], check=False)
+        return rm.returncode == 0
 
-            if has_runtime_completed and exit_code != 0:
-                # Post-success crash: runtime terminal already exists, so only
-                # record a diagnostic when the coordinator exited abnormally.
-                self._pasloe.append_event(
-                    "supervisor.coordinator_post_completion_crash",
-                    data={
-                        "job_id": job_id,
-                        "pod_id": job.pod_id or "",
-                        "exit_code": str(exit_code),
-                    },
-                )
-                logger.warning(
-                    f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
-                    "after runtime.job.completed (post-success phase) — not "
-                    "changing terminal state"
-                )
-            elif has_runtime_completed:
-                logger.info(
-                    f"Job {job_id[:8]}: coordinator exited cleanly after "
-                    "runtime.job.completed"
-                )
-            elif not has_any_terminal:
-                # True failure: emit supervisor.job.failed
-                self._pasloe.append_event("supervisor.job.failed", data={
-                    "job_id": job_id,
-                    "pod_id": job.pod_id or "",
-                    "reason": f"pod_exited_without_terminal_event:exit_code={exit_code}",
-                })
-                logger.error(
-                    f"Job {job_id[:8]}: pod exited with code {exit_code} without "
-                    "terminal event → supervisor.job.failed"
-                )
+    # ------------------------------------------------------------------
+    # Authn: container_api dependency calls this on inbound requests.
+    # ------------------------------------------------------------------
 
-            # Destroy pod
-            if job.pod_id:
-                try:
-                    self._pod.destroy_pod(job.pod_id)
-                except Exception as exc:
-                    logger.warning(f"Failed to destroy pod {job.pod_id}: {exc}")
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        """Reverse-lookup the pod_id for a bearer token. None on miss."""
+        return self._token_to_pod.get(token)
 
-            to_remove.append(job_id)
+    # ------------------------------------------------------------------
+    # Internal helpers.
+    # ------------------------------------------------------------------
 
-        for job_id in to_remove:
-            self._pod_exit_times.pop(job_id, None)
+    def _create_pod(self, pod_id: str) -> str:
+        """Create a named Podman pod with host network. Returns the pod token."""
+        _run(["pod", "create", "--name", pod_id, "--network", "host"])
+        for vol in self._pod_volumes(pod_id):
+            _run(["volume", "create", vol], check=False)
+        token = self._issue_pod_token(pod_id)
+        logger.info(f"Created pod: {pod_id}")
+        return token
 
-    def _emit_pending_task_terminals(self) -> None:
-        """Emit orchestrator.task.completed/failed for tasks whose status just changed."""
-        for task_id, task in self.state.tasks.items():
-            if task.status not in ("completed", "failed"):
-                continue
-            if task_id in self._emitted_task_terminals:
-                continue
-            event_type = f"orchestrator.task.{task.status}"
-            self._pasloe.append_event(event_type, data={
-                "task_id": task_id,
-                "goal": task.goal,
-                "bundle": task.bundle_url,
-            })
-            self._emitted_task_terminals.add(task_id)
-            logger.info(f"Task {task_id[:8]} → {event_type}")
+    def _issue_pod_token(self, pod_id: str) -> str:
+        token = secrets.token_urlsafe(32)
+        self._token_to_pod[token] = pod_id
+        self._pod_to_token[pod_id] = token
+        return token
+
+    def _revoke_pod_token(self, pod_id: str) -> None:
+        token = self._pod_to_token.pop(pod_id, None)
+        if token is not None:
+            self._token_to_pod.pop(token, None)
+
+    def _start_coordinator(self, pod_id: str, job: JobState) -> str:
+        """Start the Coordinator container inside pod. Returns container name."""
+        container_name = f"{pod_id}-coordinator"
+        env = self._coordinator_env(job, pod_id=pod_id)
+        mounts = self._coordinator_mounts(pod_id)
+
+        args = [
+            "run", "--detach",
+            "--pod", pod_id,
+            "--name", container_name,
+        ]
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+        for m in mounts:
+            args += ["-v", m]
+        args.append(self._coordinator_image)
+
+        _run(args)
+        logger.info(f"Started Coordinator in pod {pod_id}: {container_name}")
+        return container_name
+
+    def _watch_pod_async(
+        self,
+        pod_id: str,
+        job_id: str,
+        coordinator_container: str,
+        on_exit: Callable[[str, str, int], None],
+    ) -> None:
+        """Background thread: poll Coordinator container until it exits."""
+        def _watch() -> None:
+            while True:
+                status = self.get_container_status(pod_id, coordinator_container)
+                if status.get("state") == "exited":
+                    exit_code = status.get("exit_code", -1) or 0
+                    logger.info(
+                        f"Pod {pod_id} Coordinator exited (code={exit_code})"
+                    )
+                    on_exit(pod_id, job_id, exit_code)
+                    return
+                time.sleep(5)
+
+        t = threading.Thread(target=_watch, daemon=True, name=f"watch-{pod_id[:8]}")
+        t.start()
+
+    def _coordinator_env(
+        self,
+        job: JobState,
+        *,
+        pod_id: str | None = None,
+    ) -> dict[str, str]:
+        import os
+        resolved_pod_id = pod_id or job.pod_id or ""
+        # POD_TOKEN is the auth credential the Coordinator presents back
+        # to Trenni's container API. POD_ID is kept only for log/diagnostic
+        # readability — it's not a secret and not accepted as auth.
+        # POD_*_VOL and POD_TRENNI_URL are injected for fail-fast validation
+        # in the Coordinator.
+        token = self._pod_to_token.get(resolved_pod_id, "")
+        env = {
+            "BUNDLE_REPO": job.bundle_url,
+            "TARGET_REPO": job.target_repo or job.bundle_url,
+            "JOB_ID": job.job_id,
+            "TASK_ID": job.task_id,
+            "ROLE": job.role,
+            "GOAL": job.goal,
+            "PASLOE_URL": self._pasloe_url,
+            "POD_ID": resolved_pod_id,
+            "POD_TOKEN": token,
+            "POD_TRENNI_URL": self._trenni_url,
+            "POD_BUNDLE_VOL": f"{resolved_pod_id}-bundle-vol",
+            "POD_TARGET_VOL": f"{resolved_pod_id}-target-vol",
+            "POD_COMMS_VOL": f"{resolved_pod_id}-comms-vol",
+            "AGENT_IMAGE": self._agent_image,
+        }
+        for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "GIT_TOKEN", "RUNNER_LLM_MODEL"):
+            val = os.environ.get(key)
+            if val:
+                env[key] = val
+        return env
+
+    def _coordinator_mounts(self, pod_id: str) -> list[str]:
+        return [
+            f"{pod_id}-bundle-vol:/volumes/bundle:rw",
+            f"{pod_id}-target-vol:/volumes/target:rw",
+            f"{pod_id}-artifacts-vol:/volumes/artifacts:rw",
+            f"{pod_id}-comms-vol:/volumes/comms:rw",
+        ]
+
+    def _pod_volumes(self, pod_id: str) -> list[str]:
+        return [
+            f"{pod_id}-bundle-vol",
+            f"{pod_id}-target-vol",
+            f"{pod_id}-artifacts-vol",
+            f"{pod_id}-comms-vol",
+        ]
 
     @staticmethod
-    def _stable_id(*parts: str) -> str:
-        seed = "|".join(parts)
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
-
-    @staticmethod
-    def _event_payload(event: dict) -> tuple[dict, str]:
-        """Accept either a full event dict or a raw payload dict."""
-        if "data" in event and isinstance(event.get("data"), dict):
-            return event.get("data") or {}, str(event.get("id", ""))
-        return event, str(event.get("id", ""))
+    def _pod_id_for_job(job_id: str) -> str:
+        return f"yoitsu-{job_id[:12]}"

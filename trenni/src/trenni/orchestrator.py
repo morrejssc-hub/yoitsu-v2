@@ -1,0 +1,643 @@
+"""Trenni task + job scheduling engine.
+
+Owns task/job state and business logic. Has no knowledge of Pasloe — all
+event I/O is done by ControlPlane, which calls into this layer and drains
+the pending emissions queue after each operation.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+
+from loguru import logger
+
+from trenni.supervisor import Supervisor
+from trenni.settings import TrenniSettings
+from trenni.state import (
+    JobState,
+    TaskState,
+    TrenniState,
+    _ANALYZER_DIAGNOSTICS,
+    add_job_to_state,
+    apply,
+    synthesize_job_terminal,
+)
+
+
+class Orchestrator:
+    def __init__(self, settings: TrenniSettings, supervisor: Supervisor) -> None:
+        self._settings = settings
+        self._jobs = supervisor
+        self.state = TrenniState()
+        # task IDs for which orchestrator.task.created has been emitted
+        self._emitted_task_events: set[str] = set()
+        # task IDs for which orchestrator.task.completed/failed has been emitted
+        self._emitted_task_terminals: set[str] = set()
+        # job_id → (monotonic exit time, coordinator exit code)
+        self._pod_exit_times: dict[str, tuple[float, int]] = {}
+        # bundle_url → BundleObservation config cache
+        self._bundle_observation_config: dict[str, dict] = {}
+        # Events queued for ControlPlane to emit to Pasloe
+        self._pending_emissions: list[tuple[str, dict]] = []
+        # Set to True during replay to suppress all Pasloe emissions
+        self._suppress_emit: bool = False
+
+    # ------------------------------------------------------------------
+    # Emission interface — ControlPlane drains this after each call
+    # ------------------------------------------------------------------
+
+    def _emit(self, event_type: str, data: dict) -> None:
+        if not self._suppress_emit:
+            self._pending_emissions.append((event_type, data))
+
+    def drain_emissions(self) -> list[tuple[str, dict]]:
+        out = self._pending_emissions[:]
+        self._pending_emissions.clear()
+        return out
+
+    def _requeue_emissions(self, emissions: list[tuple[str, dict]]) -> None:
+        """Prepend unsent emissions back to the queue (called by ControlPlane on failure)."""
+        self._pending_emissions[:0] = emissions
+
+    # ------------------------------------------------------------------
+    # Replay — called by ControlPlane during state rebuild (no side effects)
+    # ------------------------------------------------------------------
+
+    def replay(self, events: list[dict]) -> None:
+        """Apply historical events to rebuild state. Suppresses all emissions."""
+        self._suppress_emit = True
+        try:
+            for event in events:
+                apply(self.state, event)
+                etype = event.get("type", "")
+                if etype == "orchestrator.task.created":
+                    tid = (event.get("data") or {}).get("task_id", "")
+                    if tid:
+                        self._emitted_task_events.add(tid)
+                elif etype in ("orchestrator.task.completed", "orchestrator.task.failed"):
+                    tid = (event.get("data") or {}).get("task_id", "")
+                    if tid:
+                        self._emitted_task_terminals.add(tid)
+                self._dispatch(event, replay=True)
+        finally:
+            self._suppress_emit = False
+
+    # ------------------------------------------------------------------
+    # Live processing — called by ControlPlane each tick
+    # ------------------------------------------------------------------
+
+    def process_events(self, events: list[dict]) -> None:
+        """Apply new events and dispatch side effects."""
+        for event in events:
+            apply(self.state, event)
+            self._dispatch(event, replay=False)
+
+    # ------------------------------------------------------------------
+    # Job scheduling — called by ControlPlane each tick
+    # ------------------------------------------------------------------
+
+    def launch_ready_jobs(self) -> None:
+        """Launch all pending jobs whose dependencies are met. Emits queued/dequeued/launched."""
+        for job in list(self.state.jobs.values()):
+            if job.status != "pending":
+                continue
+            if not self._dependencies_met(job):
+                # Emit dequeued(requeue) every tick so operators can observe stuck jobs.
+                # With _queued_at set, wait_ms grows monotonically and shows real latency.
+                self._emit("supervisor.job.dequeued", {
+                    "job_id": job.job_id,
+                    "reason": "requeue",
+                    "wait_ms": int((time.time() - job._queued_at) * 1000) if job._queued_at else 0,
+                    "detail": f"unmet after dependencies: {job.after}",
+                })
+                continue
+            self._launch_job(job)
+
+    def _dependencies_met(self, job: JobState) -> bool:
+        """Check if all after dependencies for a job are in terminal states."""
+        if not job.after:
+            return True
+        for dep_id in job.after:
+            dep = self.state.jobs.get(dep_id)
+            if dep is None:
+                # Dependency doesn't exist — treat as met (avoid deadlock)
+                logger.warning(
+                    f"Job {job.job_id[:8]}: dependency {dep_id[:8]} not found; proceeding"
+                )
+                continue
+            if dep.status not in ("completed", "failed"):
+                return False
+        return True
+
+    # ------------------------------------------------------------------
+    # Backfill — called by ControlPlane; Pasloe queries stay in ControlPlane
+    # ------------------------------------------------------------------
+
+    def pending_backfill_jobs(self, now: float, window: float) -> list[tuple[str, str, int]]:
+        """Return (job_id, pod_id, exit_code) for jobs past the backfill window."""
+        result = []
+        for job_id, (exit_time, exit_code) in list(self._pod_exit_times.items()):
+            if now - exit_time >= window:
+                job = self.state.jobs.get(job_id)
+                pod_id = job.pod_id if job else ""
+                result.append((job_id, pod_id, exit_code))
+        return result
+
+    def handle_backfill_result(
+        self, job_id: str, event_types: set[str], exit_code: int
+    ) -> None:
+        """Process a completed backfill window for one job.
+
+        ControlPlane queries Pasloe for job events and passes the type-set here.
+        Queues any supervisor events for emission and destroys the pod.
+        """
+        job = self.state.jobs.get(job_id)
+        if job is None:
+            self._pod_exit_times.pop(job_id, None)
+            return
+
+        has_runtime_completed = "coordinator.job.completed" in event_types
+        has_any_terminal = bool(
+            event_types & {"coordinator.job.completed", "coordinator.job.failed", "agent.job.failed"}
+        )
+
+        if has_runtime_completed and exit_code != 0:
+            self._emit("supervisor.job.crashed", {
+                "job_id": job_id,
+                "pod_id": job.pod_id or "",
+                "exit_code": exit_code,
+            })
+            logger.warning(
+                f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
+                "after coordinator.job.completed (post-success phase) — not "
+                "changing terminal state"
+            )
+        elif has_runtime_completed:
+            logger.info(
+                f"Job {job_id[:8]}: coordinator exited cleanly after coordinator.job.completed"
+            )
+        elif not has_any_terminal:
+            self._emit("supervisor.job.failed", {
+                "job_id": job_id,
+                "pod_id": job.pod_id or "",
+                "reason": f"pod_exited_without_terminal_event:exit_code={exit_code}",
+            })
+            logger.error(
+                f"Job {job_id[:8]}: pod exited with code {exit_code} without "
+                "terminal event → supervisor.job.failed"
+            )
+
+        if job.pod_id:
+            try:
+                self._jobs.destroy_job(job.pod_id)
+            except Exception as exc:
+                logger.warning(f"Failed to destroy pod {job.pod_id}: {exc}")
+
+        self._pod_exit_times.pop(job_id, None)
+
+    # ------------------------------------------------------------------
+    # Task creation recovery — called by ControlPlane after rebuild_state
+    # ------------------------------------------------------------------
+
+    def emit_pending_task_creations(self) -> None:
+        """Re-emit orchestrator.task.created for tasks missing from the event log.
+
+        This closes the crash window where Trenni consumed a trigger but crashed
+        before _drain() persisted the queued task.created to Pasloe. During
+        replay, _suppress_emit prevents _handle_trigger from adding the task_id
+        to _emitted_task_events, so any task built from an unconfirmed trigger
+        will have its event re-emitted here with trigger='recovery'.
+        """
+        for task_id, task in self.state.tasks.items():
+            if task_id in self._emitted_task_events:
+                continue
+            self._emit("orchestrator.task.created", {
+                "task_id": task_id,
+                "goal": task.goal,
+                "bundle": task.bundle_url,
+                "trigger": "recovery",
+            })
+            self._emitted_task_events.add(task_id)
+            logger.info(f"Recovered missing task.created for task {task_id[:8]}")
+
+    # ------------------------------------------------------------------
+    # Task terminals — called by ControlPlane each tick
+    # ------------------------------------------------------------------
+
+    def emit_pending_task_terminals(self) -> None:
+        """Queue orchestrator.task.completed/failed for newly terminal tasks."""
+        for task_id, task in self.state.tasks.items():
+            if task.status not in ("completed", "failed"):
+                continue
+            if task_id in self._emitted_task_terminals:
+                continue
+            event_type = f"orchestrator.task.{task.status}"
+            self._emit(event_type, {
+                "task_id": task_id,
+                "goal": task.goal,
+                "bundle": task.bundle_url,
+            })
+            self._emitted_task_terminals.add(task_id)
+            logger.info(f"Task {task_id[:8]} → {event_type}")
+
+    # ------------------------------------------------------------------
+    # Pod exit callback — Supervisor background thread calls this
+    # ------------------------------------------------------------------
+
+    def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
+        logger.info(f"Pod {pod_id} exited (job={job_id[:8]}, code={exit_code})")
+        self._pod_exit_times[job_id] = (time.monotonic(), exit_code)
+
+    # ------------------------------------------------------------------
+    # Internal dispatch
+    # ------------------------------------------------------------------
+
+    def _dispatch(self, event: dict, *, replay: bool) -> None:
+        event_type: str = event.get("type", "")
+
+        if event_type in ("trigger.manual.received", "trigger.external.received"):
+            self._handle_trigger(event)
+
+        elif event_type == "agent.job.requested":
+            self._handle_job_requested(event)
+
+        elif event_type == "agent.task.requested":
+            self._handle_task_requested(event)
+
+        elif (
+            not replay
+            and event_type == "coordinator.analyzer.result"
+        ):
+            data: dict = event.get("data") or {}
+            self._check_observation_threshold(data)
+
+    def _handle_trigger(self, event: dict) -> None:
+        """Create Task + root Job for a trigger event (idempotent)."""
+        data, event_id = self._event_payload(event)
+        task_id = data.get("task_id") or ""
+        if not task_id:
+            task_id = self._stable_id("task", "trigger", event_id, data.get("goal", ""))
+        bundle_url = data.get("bundle_url", "")
+        target_repo = data.get("target_repo") or bundle_url
+        goal = data.get("goal", "")
+        role = data.get("role", "worker")
+
+        if task_id not in self._emitted_task_events:
+            self._emit("orchestrator.task.created", {
+                "task_id": task_id,
+                "goal": goal,
+                "bundle": bundle_url,
+                "trigger": "manual",
+            })
+            if not self._suppress_emit:
+                self._emitted_task_events.add(task_id)
+            if task_id not in self.state.tasks:
+                self.state.tasks[task_id] = TaskState(
+                    task_id=task_id, goal=goal, bundle_url=bundle_url
+                )
+
+        if self.state.tasks[task_id].jobs:
+            return
+
+        job_id = self._stable_id("job", "root", task_id, role)
+        add_job_to_state(
+            self.state,
+            job_id=job_id,
+            task_id=task_id,
+            role=role,
+            bundle_url=bundle_url,
+            target_repo=target_repo,
+            goal=goal,
+        )
+        logger.info(f"Created Job {job_id[:8]} for Task {task_id[:8]} role={role!r}")
+
+    def _handle_job_requested(self, event: dict) -> None:
+        """Create sibling Jobs under the same parent task (agent.job.requested)."""
+        data, event_id = self._event_payload(event)
+        parent_job_id = data.get("job_id", "")
+        parent_job = self.state.jobs.get(parent_job_id)
+        job_specs = data.get("jobs") or []
+
+        if not parent_job:
+            logger.warning(f"Parent job {parent_job_id[:8]} not found for job.requested")
+            return
+
+        task_id = parent_job.task_id
+        bundle_url = parent_job.bundle_url
+        target_repo = parent_job.target_repo
+
+        # First pass: compute all job_ids in this batch so we can resolve 'after' refs.
+        # event_id is included in the seed so a second agent.job.requested from the same
+        # task with the same role layout produces distinct job ids (no silent collision).
+        batch_ids_by_role: dict[str, list[str]] = {}
+        batch_job_ids: list[str] = []
+        for index, job_spec in enumerate(job_specs):
+            role = job_spec.get("role", "worker")
+            job_id = self._stable_id("job", "sibling", task_id, event_id, role, str(index))
+            batch_job_ids.append(job_id)
+            batch_ids_by_role.setdefault(role, []).append(job_id)
+
+        # Second pass: create jobs with resolved after dependencies
+        for index, job_spec in enumerate(job_specs):
+            role = job_spec.get("role", "worker")
+            sub_goal = job_spec.get("sub_goal", "")
+            goal = sub_goal or parent_job.goal
+            job_id = self._stable_id("job", "sibling", task_id, event_id, role, str(index))
+
+            # Resolve 'after' references: roles → job_ids within this batch
+            raw_after = job_spec.get("after") or []
+            resolved_after: list[str] = []
+            for ref in raw_after:
+                if ref in batch_ids_by_role:
+                    # Role reference → all jobs with that role
+                    resolved_after.extend(batch_ids_by_role[ref])
+                elif ref in self.state.jobs:
+                    # Direct job_id reference
+                    resolved_after.append(ref)
+                else:
+                    logger.warning(
+                        f"Job {job_id[:8]}: 'after' reference {ref!r} not found in batch"
+                    )
+
+            existing = self.state.jobs.get(job_id)
+            add_job_to_state(
+                self.state,
+                job_id=job_id,
+                task_id=task_id,
+                role=role,
+                bundle_url=bundle_url,
+                target_repo=target_repo,
+                goal=goal,
+                after=resolved_after,
+            )
+            if existing is None:
+                # Only emit queued for genuinely new jobs; skip on idempotent replay.
+                self._emit("supervisor.job.queued", {
+                    "job_id": job_id,
+                    "task_id": task_id,
+                    "role": role,
+                    "queued_at": self.state.jobs[job_id]._queued_at,
+                })
+                self.state.jobs[job_id]._seen_events.add("supervisor.job.queued")
+            logger.info(
+                f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
+                f"from {parent_job_id[:8]} after={resolved_after}"
+            )
+
+    def _handle_task_requested(self, event: dict) -> None:
+        """Create new Tasks with root Jobs (agent.task.requested)."""
+        data, event_id = self._event_payload(event)
+        parent_job_id = data.get("job_id", "")
+        parent_job = self.state.jobs.get(parent_job_id)
+        task_specs = data.get("tasks") or []
+
+        for index, task_spec in enumerate(task_specs):
+            goal = task_spec.get("goal", "")
+            role = task_spec.get("role", "worker")
+            bundle_url = task_spec.get("bundle_url", "")
+            if not bundle_url and parent_job:
+                bundle_url = parent_job.bundle_url
+            target_repo = task_spec.get("target_repo", "")
+            if not target_repo and parent_job:
+                target_repo = parent_job.target_repo
+            if not target_repo:
+                target_repo = bundle_url
+
+            task_id = task_spec.get("task_id") or self._stable_id(
+                "task", "spawn", event_id, str(index),
+                parent_job_id, goal, role, bundle_url, target_repo,
+            )
+            job_id = self._stable_id("job", "spawn", task_id, role)
+
+            if task_id not in self._emitted_task_events:
+                self._emit("orchestrator.task.created", {
+                    "task_id": task_id,
+                    "goal": goal,
+                    "bundle": bundle_url,
+                    "trigger": f"spawn_from_{parent_job_id[:8]}",
+                })
+                if not self._suppress_emit:
+                    self._emitted_task_events.add(task_id)
+                if task_id not in self.state.tasks:
+                    self.state.tasks[task_id] = TaskState(
+                        task_id=task_id, goal=goal, bundle_url=bundle_url
+                    )
+
+            add_job_to_state(
+                self.state,
+                job_id=job_id,
+                task_id=task_id,
+                role=role,
+                bundle_url=bundle_url,
+                target_repo=target_repo,
+                goal=goal,
+            )
+            logger.info(
+                f"Spawned Task {task_id[:8]} Job {job_id[:8]} role={role!r} "
+                f"from {parent_job_id[:8]}"
+            )
+
+    def _get_observation_thresholds(self, bundle_url: str) -> tuple[int, int]:
+        if bundle_url in self._bundle_observation_config:
+            cfg = self._bundle_observation_config[bundle_url]
+            return cfg.get("accumulate", 20), cfg.get("cooldown_seconds", 30 * 60)
+
+        default_accumulate = 20
+        default_cooldown = 30 * 60
+
+        import urllib.request
+        import yaml
+
+        raw_url = None
+        if bundle_url.startswith("https://github.com/"):
+            parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
+            if len(parts) >= 2:
+                org, repo = parts[0], parts[1]
+                raw_url = f"https://raw.githubusercontent.com/{org}/{repo}/main/bundle.yaml"
+
+        if raw_url:
+            try:
+                req = urllib.request.Request(raw_url)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw = yaml.safe_load(resp.read()) or {}
+                obs_cfg = raw.get("observation", {})
+                accumulate = obs_cfg.get("accumulate", default_accumulate)
+                cooldown_minutes = obs_cfg.get("cooldown_minutes", 30)
+                cooldown_seconds = cooldown_minutes * 60
+                self._bundle_observation_config[bundle_url] = {
+                    "accumulate": accumulate,
+                    "cooldown_seconds": cooldown_seconds,
+                }
+                logger.info(
+                    f"Cached observation config for {bundle_url}: "
+                    f"accumulate={accumulate}, cooldown={cooldown_minutes}min"
+                )
+                return accumulate, cooldown_seconds
+            except Exception as exc:
+                logger.warning(f"Could not fetch bundle.yaml from {raw_url}: {exc}")
+
+        self._bundle_observation_config[bundle_url] = {
+            "accumulate": default_accumulate,
+            "cooldown_seconds": default_cooldown,
+        }
+        return default_accumulate, default_cooldown
+
+    def _check_observation_threshold(self, data: dict) -> None:
+        job_id = data.get("job_id", "")
+        job = self.state.jobs.get(job_id)
+        if not job:
+            return
+        bundle_url = job.bundle_url
+        if not bundle_url:
+            return
+
+        count = self.state.bundle_observations.get(bundle_url, 0)
+        last_review = self.state.bundle_last_review.get(bundle_url, 0.0)
+        accumulate_threshold, cooldown_seconds = self._get_observation_thresholds(bundle_url)
+
+        if count >= accumulate_threshold and time.monotonic() - last_review > cooldown_seconds:
+            self._spawn_review_task(bundle_url)
+            self.state.bundle_observations[bundle_url] = 0
+            self.state.bundle_last_review[bundle_url] = time.monotonic()
+
+    def _spawn_review_task(self, bundle_url: str) -> None:
+        # TODO(event-sourcing): bundle_observations reset and bundle_last_review update
+        # are direct in-memory mutations not backed by a Pasloe event. If the process
+        # crashes after _spawn_review_task() but before _drain() persists the queued
+        # orchestrator.task.created, the review task is silently lost. The system
+        # self-heals on the next incoming observation event (bundle_observations stays
+        # above threshold and bundle_last_review rebuilds to 0.0), but there is a gap
+        # window. Proper fix: emit supervisor.observation_review.spawned and handle it
+        # in state.py apply() to make the reset fully event-sourced.
+        task_id = str(uuid.uuid4())
+        job_id = str(uuid.uuid4())
+        goal = "Review recent observations and suggest improvements for bundle"
+
+        self._emit("orchestrator.task.created", {
+            "task_id": task_id,
+            "goal": goal,
+            "bundle": bundle_url,
+            "trigger": "observation_threshold",
+        })
+        self.state.tasks[task_id] = TaskState(
+            task_id=task_id, goal=goal, bundle_url=bundle_url
+        )
+        add_job_to_state(
+            self.state,
+            job_id=job_id,
+            task_id=task_id,
+            role="optimizer",
+            bundle_url=bundle_url,
+            target_repo=bundle_url,
+            goal=goal,
+        )
+        logger.info(
+            f"Spawned Review Task {task_id[:8]} (optimizer) for bundle {bundle_url}"
+        )
+
+    def _launch_job(self, job: JobState) -> None:
+        import time as _time
+
+        # For root jobs (trigger-created) that were added without a queued event,
+        # emit one now before dequeuing.
+        if "supervisor.job.queued" not in job._seen_events:
+            self._emit("supervisor.job.queued", {
+                "job_id": job.job_id,
+                "task_id": job.task_id,
+                "role": job.role,
+                "queued_at": job._queued_at,
+            })
+
+        # Emit dequeued(launching) — dequeue from ready queue to start pod
+        wait_ms = int((time.time() - job._queued_at) * 1000) if job._queued_at else 0
+        self._emit("supervisor.job.dequeued", {
+            "job_id": job.job_id,
+            "reason": "launching",
+            "wait_ms": wait_ms,
+        })
+
+        try:
+            pod_id = self._jobs.launch_job(
+                job, on_exit=self._on_pod_exit, emit_event=self._emit
+            )
+            job.pod_id = pod_id
+            job.status = "active"
+            logger.info(f"Launched Job {job.job_id[:8]} in pod {pod_id}")
+        except Exception as exc:
+            pod_id = job.pod_id or f"yoitsu-{job.job_id[:12]}"
+            logger.error(f"Failed to launch Job {job.job_id[:8]}: {exc}")
+            self._emit("supervisor.job.failed", {
+                "job_id": job.job_id,
+                "task_id": job.task_id,
+                "pod_id": pod_id,
+                "reason": f"launch_failed: {exc}",
+            })
+            job.status = "failed"
+            job.cause = "supervisor"
+
+    # ------------------------------------------------------------------
+    # Container primitives — ControlPlane forwards Coordinator requests here.
+    # Enforces per-task/bundle policy (e.g. allowed_images) before touching
+    # the Supervisor runtime.
+    # ------------------------------------------------------------------
+
+    def resolve_pod_by_token(self, token: str) -> str | None:
+        return self._jobs.resolve_pod_by_token(token)
+
+    def start_container_in_pod(
+        self,
+        pod_id: str,
+        *,
+        name: str,
+        image: str,
+        env: dict[str, str],
+        volumes: list[str],
+        command: list[str] | None = None,
+        ports: list[str] | None = None,
+    ) -> str:
+        self._check_image_allowed(pod_id, image)
+        return self._jobs.start_container_in_pod(
+            pod_id,
+            name=name,
+            image=image,
+            env=env,
+            volumes=volumes,
+            command=command,
+            ports=ports,
+        )
+
+    def stop_container(self, pod_id: str, container_id: str) -> bool:
+        return self._jobs.stop_container(pod_id, container_id)
+
+    def get_container_status(self, pod_id: str, container_id: str) -> dict:
+        return self._jobs.get_container_status(pod_id, container_id)
+
+    def _check_image_allowed(self, pod_id: str, image: str) -> None:
+        """Phase 2: enforce bundle envelope.allowed_images. Phase 1: no-op."""
+        import fnmatch
+
+        job = next(
+            (j for j in self.state.jobs.values() if j.pod_id == pod_id),
+            None,
+        )
+        if job is None:
+            return
+        allowed: list[str] = []
+        if not allowed:
+            return
+        if not any(fnmatch.fnmatch(image, pattern) for pattern in allowed):
+            raise PermissionError(
+                f"Image {image!r} is not in the bundle's allowed_images list"
+            )
+
+    @staticmethod
+    def _stable_id(*parts: str) -> str:
+        seed = "|".join(parts)
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+
+    @staticmethod
+    def _event_payload(event: dict) -> tuple[dict, str]:
+        if "data" in event and isinstance(event.get("data"), dict):
+            return event.get("data") or {}, str(event.get("id", ""))
+        return event, str(event.get("id", ""))
