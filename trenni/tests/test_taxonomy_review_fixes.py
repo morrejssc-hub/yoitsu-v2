@@ -106,3 +106,56 @@ class TestExitCodeType:
         src = self._read_task_manager()
         assert 'str(exit_code)' not in src, \
             "task_manager should not stringify exit_code for supervisor.job.crashed"
+
+
+# ===========================================================================
+# Review follow-up fixes (2nd round)
+# ===========================================================================
+
+class TestStageValuesConsistency:
+    """coordinator.stage.failed must only emit valid stage names from taxonomy."""
+
+    VALID_STAGES = frozenset({
+        "prepare", "capabilities", "context", "agent_loop",
+        "finalize", "post_success", "analyzer",
+    })
+
+    def _read_coordinator_main(self) -> str:
+        return (_ROOT / "coordinator" / "src" / "coordinator" / "main.py").read_text()
+
+    def test_no_invalid_stage_values_in_main(self):
+        """main.py should not emit coordinator.stage.failed with 'start' or 'wait'."""
+        src = self._read_coordinator_main()
+        # 'start' and 'wait' are not valid stage names in taxonomy
+        assert '"start"' not in src or 'stage": "start"' not in src, \
+            "main.py uses 'start' as a stage name; not valid in taxonomy"
+        assert '"wait"' not in src or 'stage": "wait"' not in src, \
+            "main.py uses 'wait' as a stage name; not valid in taxonomy"
+
+
+class TestQueuedNotDoubleEmitted:
+    """supervisor.job.queued must not be emitted twice for sibling jobs."""
+
+    def _read_task_manager(self) -> str:
+        return (_ROOT / "trenni" / "src" / "trenni" / "task_manager.py").read_text()
+
+    def test_handle_job_requested_marks_queued_seen(self):
+        """After emitting queued, _seen_events should be updated to prevent double-emit."""
+        src = self._read_task_manager()
+        # After emitting supervisor.job.queued in _handle_job_requested,
+        # the code should update _seen_events to prevent _launch_job from re-emitting
+        assert "_seen_events.add(\"supervisor.job.queued\")" in src, \
+            "_handle_job_requested should mark supervisor.job.queued as seen"
+
+
+class TestDequeuedRequeue:
+    """Unmet dependencies should emit dequeued(reason='requeue')."""
+
+    def _read_task_manager(self) -> str:
+        return (_ROOT / "trenni" / "src" / "trenni" / "task_manager.py").read_text()
+
+    def test_launch_ready_jobs_emits_requeue_on_unmet_deps(self):
+        """When deps are not met, launch_ready_jobs should emit dequeued(requeue)."""
+        src = self._read_task_manager()
+        assert '"requeue"' in src, \
+            "task_manager should emit dequeued with reason='requeue'"

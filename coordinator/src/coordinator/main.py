@@ -619,9 +619,15 @@ def main() -> None:
         job_id_for_log = cfg.job_id if cfg else "unknown"
         logger.error(f"[{job_id_for_log}] Coordinator error in stage '{current_stage}': {exc}\n{tb}")
         if emitter and cfg:
+            # Map internal main() stages to taxonomy stage names for failed event
+            _STAGE_MAP = {
+                "start": "prepare",
+                "wait": "agent_loop",
+            }
+            taxonomy_stage = _STAGE_MAP.get(current_stage, current_stage)
             emitter.emit("coordinator.stage.failed", {
                 "job_id": cfg.job_id,
-                "stage": current_stage,
+                "stage": taxonomy_stage,
                 "error": str(exc),
             })
         _emit_job_failed(cfg, emitter, prepare_result, bundle_path, exc, current_stage)

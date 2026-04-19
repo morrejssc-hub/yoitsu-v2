@@ -103,6 +103,15 @@ class TaskManager:
             if job.status != "pending":
                 continue
             if not self._dependencies_met(job):
+                # Emit dequeued(requeue) only once to avoid flooding
+                if "supervisor.job.dequeued" not in job._seen_events:
+                    self._emit("supervisor.job.dequeued", {
+                        "job_id": job.job_id,
+                        "reason": "requeue",
+                        "wait_ms": 0,
+                        "detail": f"unmet after dependencies: {job.after}",
+                    })
+                    job._seen_events.add("supervisor.job.dequeued")
                 continue
             self._launch_job(job)
 
@@ -367,6 +376,8 @@ class TaskManager:
                 goal=goal,
                 after=resolved_after,
             )
+            # Mark queued as seen so _launch_job doesn't re-emit it
+            self.state.jobs[job_id]._seen_events.add("supervisor.job.queued")
             logger.info(
                 f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
                 f"from {parent_job_id[:8]} after={resolved_after}"
