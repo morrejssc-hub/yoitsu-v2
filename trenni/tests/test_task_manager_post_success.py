@@ -59,7 +59,7 @@ def test_nonzero_exit_after_runtime_completed_emits_crash_diagnostic() -> None:
     assert sup.drain_emissions() == [
         (
             "supervisor.job.crashed",
-            {"job_id": "job-1", "pod_id": "yoitsu-job-1", "exit_code": "137"},
+            {"job_id": "job-1", "pod_id": "yoitsu-job-1", "exit_code": 137},
         )
     ]
     assert job_manager.destroyed == ["yoitsu-job-1"]

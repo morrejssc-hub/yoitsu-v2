@@ -98,10 +98,29 @@ class TaskManager:
     # ------------------------------------------------------------------
 
     def launch_ready_jobs(self) -> None:
-        """Launch all pending jobs. Queues supervisor events for emission."""
+        """Launch all pending jobs whose dependencies are met. Emits queued/dequeued/launched."""
         for job in list(self.state.jobs.values()):
-            if job.status == "pending":
-                self._launch_job(job)
+            if job.status != "pending":
+                continue
+            if not self._dependencies_met(job):
+                continue
+            self._launch_job(job)
+
+    def _dependencies_met(self, job: JobState) -> bool:
+        """Check if all after dependencies for a job are in terminal states."""
+        if not job.after:
+            return True
+        for dep_id in job.after:
+            dep = self.state.jobs.get(dep_id)
+            if dep is None:
+                # Dependency doesn't exist — treat as met (avoid deadlock)
+                logger.warning(
+                    f"Job {job.job_id[:8]}: dependency {dep_id[:8]} not found; proceeding"
+                )
+                continue
+            if dep.status not in ("completed", "failed"):
+                return False
+        return True
 
     # ------------------------------------------------------------------
     # Backfill — called by ControlPlane; Pasloe queries stay in ControlPlane
@@ -139,7 +158,7 @@ class TaskManager:
             self._emit("supervisor.job.crashed", {
                 "job_id": job_id,
                 "pod_id": job.pod_id or "",
-                "exit_code": str(exit_code),
+                "exit_code": exit_code,
             })
             logger.warning(
                 f"Job {job_id[:8]}: coordinator exited with code {exit_code} "
@@ -300,11 +319,43 @@ class TaskManager:
         bundle_url = parent_job.bundle_url
         target_repo = parent_job.target_repo
 
+        # First pass: compute all job_ids in this batch so we can resolve 'after' refs
+        batch_ids_by_role: dict[str, list[str]] = {}
+        batch_job_ids: list[str] = []
+        for index, job_spec in enumerate(job_specs):
+            role = job_spec.get("role", "worker")
+            job_id = self._stable_id("job", "sibling", task_id, role, str(index))
+            batch_job_ids.append(job_id)
+            batch_ids_by_role.setdefault(role, []).append(job_id)
+
+        # Second pass: create jobs with resolved after dependencies
         for index, job_spec in enumerate(job_specs):
             role = job_spec.get("role", "worker")
             sub_goal = job_spec.get("sub_goal", "")
             goal = sub_goal or parent_job.goal
             job_id = self._stable_id("job", "sibling", task_id, role, str(index))
+
+            # Resolve 'after' references: roles → job_ids within this batch
+            raw_after = job_spec.get("after") or []
+            resolved_after: list[str] = []
+            for ref in raw_after:
+                if ref in batch_ids_by_role:
+                    # Role reference → all jobs with that role
+                    resolved_after.extend(batch_ids_by_role[ref])
+                elif ref in self.state.jobs:
+                    # Direct job_id reference
+                    resolved_after.append(ref)
+                else:
+                    logger.warning(
+                        f"Job {job_id[:8]}: 'after' reference {ref!r} not found in batch"
+                    )
+
+            # Emit supervisor.job.queued when job enters ready queue
+            self._emit("supervisor.job.queued", {
+                "job_id": job_id,
+                "task_id": task_id,
+                "role": role,
+            })
 
             add_job_to_state(
                 self.state,
@@ -314,10 +365,11 @@ class TaskManager:
                 bundle_url=bundle_url,
                 target_repo=target_repo,
                 goal=goal,
+                after=resolved_after,
             )
             logger.info(
                 f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
-                f"from {parent_job_id[:8]}"
+                f"from {parent_job_id[:8]} after={resolved_after}"
             )
 
     def _handle_task_requested(self, event: dict) -> None:
@@ -472,6 +524,24 @@ class TaskManager:
         )
 
     def _launch_job(self, job: JobState) -> None:
+        import time as _time
+
+        # For root jobs (trigger-created) that were added without a queued event,
+        # emit one now before dequeuing.
+        if "supervisor.job.queued" not in job._seen_events:
+            self._emit("supervisor.job.queued", {
+                "job_id": job.job_id,
+                "task_id": job.task_id,
+                "role": job.role,
+            })
+
+        # Emit dequeued(launching) — dequeue from ready queue to start pod
+        self._emit("supervisor.job.dequeued", {
+            "job_id": job.job_id,
+            "reason": "launching",
+            "wait_ms": 0,  # TODO: track queued_at for accurate wait_ms
+        })
+
         try:
             pod_id = self._jobs.launch_job(job, on_exit=self._on_pod_exit)
             job.pod_id = pod_id

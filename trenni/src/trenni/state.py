@@ -24,6 +24,9 @@ class JobState:
     status: Literal["pending", "active", "completed", "failed", "indeterminate"] = "pending"
     cause: str | None = None   # "supervisor" | "finalize" | "agent"
     bundle_sha: str | None = None
+    # In-batch dependency: list of sibling job_ids or roles this job waits for.
+    # Used by Supervisor to enforce launch ordering within agent.job.requested batches.
+    after: list[str] = field(default_factory=list)
     # Track which terminal events have arrived (for 3-layer synthesis)
     _seen_events: set[str] = field(default_factory=set, repr=False)
 
@@ -103,6 +106,26 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
             task_id = data.get("task_id", "")
             if task_id in state.tasks:
                 state.tasks[task_id].status = "failed"
+
+        case "supervisor.job.queued":
+            job_id = data.get("job_id", "")
+            task_id = data.get("task_id", "")
+            if job_id:
+                _ensure_job(
+                    state,
+                    job_id=job_id,
+                    task_id=task_id,
+                    role=data.get("role", ""),
+                    bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
+                    target_repo="",
+                    goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
+                )
+                state.jobs[job_id]._seen_events.add("supervisor.job.queued")
+
+        case "supervisor.job.dequeued":
+            job_id = data.get("job_id", "")
+            if job_id and job_id in state.jobs:
+                state.jobs[job_id]._seen_events.add("supervisor.job.dequeued")
 
         case "supervisor.job.launched":
             job_id = data.get("job_id", "")
@@ -348,6 +371,7 @@ def add_job_to_state(
     bundle_url: str,
     target_repo: str,
     goal: str,
+    after: list[str] | None = None,
 ) -> JobState:
     """Create and register a new pending Job in state."""
     existing = state.jobs.get(job_id)
@@ -363,6 +387,7 @@ def add_job_to_state(
         bundle_url=bundle_url,
         target_repo=target_repo,
         goal=goal,
+        after=after or [],
     )
     state.jobs[job_id] = job
     if task_id in state.tasks and job_id not in state.tasks[task_id].jobs:

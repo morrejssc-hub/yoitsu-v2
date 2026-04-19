@@ -164,11 +164,11 @@ def run_capability_setup(
             # Legacy capability that raises instead of returning result
             logger.error(f"Capability {name!r} raised exception: {exc}")
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "setup",
+                    "name": name,
+                    "phase": "setup",
                     "error": str(exc),
                 },
             )
@@ -188,11 +188,11 @@ def run_capability_setup(
         if not result.ok:
             logger.error(f"Capability {name!r} setup failed: {result.error}")
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "setup",
+                    "name": name,
+                    "phase": "setup",
                     "error": result.error or "Unknown error",
                 },
             )
@@ -222,11 +222,11 @@ def run_capability_finalize(
             # Legacy capability that raises instead of returning result
             logger.error(f"Capability {name!r} raised exception: {exc}")
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "finalize",
+                    "name": name,
+                    "phase": "finalize",
                     "error": str(exc),
                 },
             )
@@ -246,11 +246,11 @@ def run_capability_finalize(
         if not result.ok:
             logger.error(f"Capability {name!r} finalize failed: {result.error}")
             error_event = EventSpec(
-                type="capability.failed",
+                type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "finalize",
+                    "name": name,
+                    "phase": "finalize",
                     "error": result.error or "Unknown error",
                 },
             )

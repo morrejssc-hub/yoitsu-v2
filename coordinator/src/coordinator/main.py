@@ -337,6 +337,7 @@ def _stage_prepare(
     cap_names = bundle_yaml.environment.capabilities
     if cap_names:
         caps = load_capabilities(bundle_path, cap_names)
+        emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "capabilities"})
         cap_ctx = CapabilityContext(
             job_id=cfg.job_id,
             task_id=cfg.task_id,
@@ -360,6 +361,7 @@ def _stage_prepare(
             for event in exc.events:
                 emitter.emit(event.type, event.data)
             raise
+        emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "capabilities"})
 
     return PrepareResult(
         bundle_sha=bundle_sha,
@@ -442,6 +444,7 @@ def _stage_finalize(
             bundle_sha=prepare_result.bundle_sha,
             agent_result=result,
         )
+        emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "capabilities"})
         try:
             events = run_capability_finalize(prepare_result.caps, cap_ctx)
             # Emit all events returned by capabilities
@@ -452,6 +455,7 @@ def _stage_finalize(
             for event in exc.events:
                 emitter.emit(event.type, event.data)
             raise
+        emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "capabilities"})
 
     # Phase 2: S3 artifact upload for changed artifacts
     if prepare_result.s3 and artifacts_path.exists():
@@ -614,6 +618,12 @@ def main() -> None:
         tb = traceback.format_exc()
         job_id_for_log = cfg.job_id if cfg else "unknown"
         logger.error(f"[{job_id_for_log}] Coordinator error in stage '{current_stage}': {exc}\n{tb}")
+        if emitter and cfg:
+            emitter.emit("coordinator.stage.failed", {
+                "job_id": cfg.job_id,
+                "stage": current_stage,
+                "error": str(exc),
+            })
         _emit_job_failed(cfg, emitter, prepare_result, bundle_path, exc, current_stage)
         sys.exit(1)
     finally:
@@ -724,6 +734,9 @@ def _run_post_success(
     import time as _time
     stage_deadline = _time.monotonic() + STAGE_TIMEOUT
 
+    # Emit analyzer stage entered
+    emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "analyzer"})
+
     for analyzer_file in analyzer_files:
         if _time.monotonic() >= stage_deadline:
             logger.warning(f"[{cfg.job_id}] Observation stage timeout reached")
@@ -789,6 +802,9 @@ def _run_post_success(
                 "error": str(exc),
                 "traceback": tb[:2000],
             })
+
+    # Emit analyzer stage completed
+    emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "analyzer"})
 
 
 if __name__ == "__main__":

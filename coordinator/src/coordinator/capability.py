@@ -124,8 +124,8 @@ def run_capability_setup(
                 type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "setup",
+                    "name": name,
+                    "phase": "setup",
                     "error": str(exc),
                 },
             )
@@ -149,8 +149,8 @@ def run_capability_setup(
                 type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "setup",
+                    "name": name,
+                    "phase": "setup",
                     "error": result.error or "Unknown error",
                 },
             )
@@ -183,8 +183,8 @@ def run_capability_finalize(
                 type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "finalize",
+                    "name": name,
+                    "phase": "finalize",
                     "error": str(exc),
                 },
             )
@@ -208,8 +208,8 @@ def run_capability_finalize(
                 type="coordinator.capability.failed",
                 data={
                     "job_id": ctx.job_id,
-                    "capability_name": name,
-                    "stage": "finalize",
+                    "name": name,
+                    "phase": "finalize",
                     "error": result.error or "Unknown error",
                 },
             )

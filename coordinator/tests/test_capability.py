@@ -227,8 +227,8 @@ def test_run_capability_setup_raises_on_failure() -> None:
     assert len(exc_info.value.events) == 2
     assert exc_info.value.events[0].type == "capability.fail.attempted"
     assert exc_info.value.events[1].type == "coordinator.capability.failed"
-    assert exc_info.value.events[1].data["capability_name"] == "fail_cap"
-    assert exc_info.value.events[1].data["stage"] == "setup"
+    assert exc_info.value.events[1].data["name"] == "fail_cap"
+    assert exc_info.value.events[1].data["phase"] == "setup"
 
 
 def test_run_capability_finalize_raises_on_failure() -> None:
@@ -264,7 +264,7 @@ def test_run_capability_finalize_raises_on_failure() -> None:
     assert exc_info.value.capability_name == "fail_cap"
     assert exc_info.value.error == "Cleanup failed"
     assert exc_info.value.events[1].type == "coordinator.capability.failed"
-    assert exc_info.value.events[1].data["stage"] == "finalize"
+    assert exc_info.value.events[1].data["phase"] == "finalize"
 
 
 def test_run_capability_setup_handles_legacy_capabilities() -> None:
@@ -325,7 +325,7 @@ def test_run_capability_setup_handles_legacy_exceptions() -> None:
     assert exc_info.value.capability_name == "legacy_raise"
     assert exc_info.value.error == "Legacy error"
     assert exc_info.value.events[0].type == "coordinator.capability.failed"
-    assert exc_info.value.events[0].data["stage"] == "setup"
+    assert exc_info.value.events[0].data["phase"] == "setup"
 
 
 def test_multiple_capabilities_all_success() -> None:
@@ -400,8 +400,8 @@ def test_capability_failure_preserves_previous_events() -> None:
     assert exc_info.value.events[0].type == "cap1.started"
     assert exc_info.value.events[0].data == {"job_id": "job-123"}
     assert exc_info.value.events[1].type == "coordinator.capability.failed"
-    assert exc_info.value.events[1].data["capability_name"] == "second"
-    assert exc_info.value.events[1].data["stage"] == "setup"
+    assert exc_info.value.events[1].data["name"] == "second"
+    assert exc_info.value.events[1].data["phase"] == "setup"
 
 
 def test_capability_result_without_error_on_failure() -> None:
