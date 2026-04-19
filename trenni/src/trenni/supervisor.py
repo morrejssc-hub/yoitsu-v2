@@ -261,7 +261,7 @@ class Supervisor:
             "POD_COMMS_VOL": f"{resolved_pod_id}-comms-vol",
             "AGENT_IMAGE": self._agent_image,
         }
-        for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "GIT_TOKEN"):
+        for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "GIT_TOKEN", "RUNNER_LLM_MODEL"):
             val = os.environ.get(key)
             if val:
                 env[key] = val

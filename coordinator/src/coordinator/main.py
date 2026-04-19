@@ -657,8 +657,8 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
         "GOAL": cfg.goal,
         "PASLOE_URL": cfg.pasloe_url,
     }
-    # Pass through API key if set
-    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY"):
+    # Pass through API key and model config if set
+    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "RUNNER_LLM_MODEL"):
         val = os.environ.get(key)
         if val:
             env[key] = val
