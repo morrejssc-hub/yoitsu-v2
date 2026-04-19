@@ -274,9 +274,10 @@ class TestCoordinatorJobFailedData:
 
 class TestSupervisorJobQueuedData:
     def test_minimal(self):
-        d = ev.SupervisorJobQueuedData(job_id="j1", task_id="t1", role="worker")
+        d = ev.SupervisorJobQueuedData(job_id="j1", task_id="t1", role="worker", queued_at=1_700_000_000.0)
         payload = ev.event_data(d)
         assert payload["role"] == "worker"
+        assert payload["queued_at"] == 1_700_000_000.0
 
 
 class TestSupervisorJobDequeuedData:

@@ -8,6 +8,7 @@ no side effects, callable during both live processing and full replay.
 from __future__ import annotations
 
 import copy
+import time
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -27,8 +28,9 @@ class JobState:
     # In-batch dependency: list of sibling job_ids or roles this job waits for.
     # Used by Supervisor to enforce launch ordering within agent.job.requested batches.
     after: list[str] = field(default_factory=list)
-    # Monotonic timestamp when the job entered the ready queue. Used to compute
-    # wait_ms on dequeued events for scheduling latency metrics (§3.3).
+    # Wall-clock timestamp (time.time()) when the job entered the ready queue.
+    # Persisted in supervisor.job.queued payload so replay restores the original value.
+    # Used to compute wait_ms on dequeued events for scheduling latency metrics (§3.3).
     _queued_at: float = 0.0
     # Track which terminal events have arrived (for 3-layer synthesis)
     _seen_events: set[str] = field(default_factory=set, repr=False)
@@ -124,6 +126,10 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id]._seen_events.add("supervisor.job.queued")
+                # Restore original wall-clock queue time from event payload so
+                # wait_ms remains accurate across restarts.
+                if "queued_at" in data:
+                    state.jobs[job_id]._queued_at = data["queued_at"]
 
         case "supervisor.job.dequeued":
             job_id = data.get("job_id", "")
@@ -391,6 +397,7 @@ def add_job_to_state(
         target_repo=target_repo,
         goal=goal,
         after=after or [],
+        _queued_at=time.time(),
     )
     state.jobs[job_id] = job
     if task_id in state.tasks and job_id not in state.tasks[task_id].jobs:

@@ -62,17 +62,27 @@ class Supervisor:
         job: JobState,
         *,
         on_exit: Callable[[str, str, int], None],
+        emit_event: Callable[[str, dict], None] | None = None,
     ) -> str:
         """Create the pod, start its Coordinator, and begin watching for exit.
 
-        Raises on any setup failure. Caller (Orchestrator) is responsible for
-        emitting the supervisor.job.launched / supervisor.job.failed events.
+        Raises on any setup failure. On success, emits supervisor.job.launched
+        via emit_event (if provided) — keeping the emitter co-located with the
+        pod lifecycle operation. The failure path (supervisor.job.failed) remains
+        in Orchestrator since it catches the exception from this call.
         """
         pod_id = self._pod_id_for_job(job.job_id)
         self._create_pod(pod_id)
         coordinator_name = self._start_coordinator(pod_id, job)
         self._coordinator_containers[pod_id] = coordinator_name
         self._watch_pod_async(pod_id, job.job_id, coordinator_name, on_exit=on_exit)
+        if emit_event is not None:
+            emit_event("supervisor.job.launched", {
+                "job_id": job.job_id,
+                "task_id": job.task_id,
+                "pod_id": pod_id,
+                "role": job.role,
+            })
         return pod_id
 
     def destroy_job(self, pod_id: str) -> None:

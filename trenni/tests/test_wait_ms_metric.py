@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from trenni.orchestrator import Orchestrator
-from trenni.state import JobState, TaskState, TrenniState, add_job_to_state
+from trenni.state import JobState, TaskState, add_job_to_state
 
 
 class _FakeJobManager:
@@ -13,9 +13,16 @@ class _FakeJobManager:
     def __init__(self):
         self.launched: list[tuple[str, str]] = []  # (pod_id, job_id)
 
-    def launch_job(self, job: JobState, *, on_exit) -> str:
+    def launch_job(self, job: JobState, *, on_exit, emit_event=None) -> str:
         pod_id = f"yoitsu-{job.job_id[:12]}"
         self.launched.append((pod_id, job.job_id))
+        if emit_event is not None:
+            emit_event("supervisor.job.launched", {
+                "job_id": job.job_id,
+                "task_id": job.task_id,
+                "pod_id": pod_id,
+                "role": job.role,
+            })
         return pod_id
 
     def destroy_job(self, pod_id: str) -> None:
@@ -54,10 +61,10 @@ class TestQueuedWaitMs:
 
         # Simulate: _handle_job_requested would have emitted queued + set _queued_at
         job = sup.state.jobs["j1"]
-        queued_at = time.monotonic()
+        queued_at = time.time()
         job._queued_at = queued_at
         sup._emit("supervisor.job.queued", {
-            "job_id": "j1", "task_id": "t1", "role": "worker",
+            "job_id": "j1", "task_id": "t1", "role": "worker", "queued_at": queued_at,
         })
 
         # Small delay to ensure measurable wait
@@ -75,7 +82,7 @@ class TestQueuedWaitMs:
             "Should have at least one dequeued event"
         wait_ms = dequeued_events[0][1]["wait_ms"]
         assert wait_ms > 0, \
-            f"wait_ms should be > 0 after {time.monotonic() - queued_at:.3f}s, got {wait_ms}"
+            f"wait_ms should be > 0 after {time.time() - queued_at:.3f}s, got {wait_ms}"
 
     def test_wait_ms_zero_when_not_queued(self) -> None:
         """If _queued_at was never set, wait_ms defaults to 0."""
@@ -116,9 +123,10 @@ class TestQueuedWaitMs:
             after=["dep-job"],
         )
         job = sup.state.jobs["j1"]
-        job._queued_at = time.monotonic()
+        queued_at = time.time()
+        job._queued_at = queued_at
         sup._emit("supervisor.job.queued", {
-            "job_id": "j1", "task_id": "t1", "role": "worker",
+            "job_id": "j1", "task_id": "t1", "role": "worker", "queued_at": queued_at,
         })
 
         time.sleep(0.01)
@@ -134,3 +142,44 @@ class TestQueuedWaitMs:
             f"Should emit dequeued(requeue) for unmet deps. Emissions: {emissions}"
         assert requeue_events[0][1]["wait_ms"] > 0, \
             "requeue wait_ms should be > 0"
+
+    def test_replay_restores_queued_at_for_wait_ms(self) -> None:
+        """Replay should restore queued_at from event payload so wait_ms survives restarts."""
+        sup = Orchestrator(_settings(), _FakeJobManager())
+        queued_at = time.time() - 0.02
+
+        sup.replay([
+            {
+                "id": "evt-1",
+                "ts": "2026-04-18T00:00:00Z",
+                "type": "orchestrator.task.created",
+                "data": {
+                    "task_id": "t1",
+                    "goal": "x",
+                    "bundle": "",
+                },
+            },
+            {
+                "id": "evt-2",
+                "ts": "2026-04-18T00:00:01Z",
+                "type": "supervisor.job.queued",
+                "data": {
+                    "job_id": "j1",
+                    "task_id": "t1",
+                    "role": "worker",
+                    "queued_at": queued_at,
+                },
+            },
+        ])
+
+        job = sup.state.jobs["j1"]
+        assert job._queued_at == queued_at
+
+        sup.launch_ready_jobs()
+        dequeued_events = [
+            e for e in sup.drain_emissions()
+            if e[0] == "supervisor.job.dequeued" and e[1]["reason"] == "launching"
+        ]
+
+        assert len(dequeued_events) == 1
+        assert dequeued_events[0][1]["wait_ms"] > 0

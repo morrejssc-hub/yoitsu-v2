@@ -740,15 +740,12 @@ def _run_post_success(
     import time as _time
     stage_deadline = _time.monotonic() + STAGE_TIMEOUT
 
-    # Emit analyzer stage entered
-    emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "analyzer"})
-
     for analyzer_file in analyzer_files:
         if _time.monotonic() >= stage_deadline:
             logger.warning(f"[{cfg.job_id}] Observation stage timeout reached")
-            emitter.emit(EventTypes.COORDINATOR_STAGE_FAILED, {
+            emitter.emit(EventTypes.COORDINATOR_ANALYZER_FAILED, {
                 "job_id": cfg.job_id,
-                "stage": "analyzer",
+                "name": "<stage_timeout>",
                 "error": "timeout",
             })
             return
@@ -809,8 +806,6 @@ def _run_post_success(
                 "traceback": tb[:2000],
             })
 
-    # Emit analyzer stage completed
-    emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "analyzer"})
 
 
 if __name__ == "__main__":

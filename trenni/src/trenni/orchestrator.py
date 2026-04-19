@@ -103,15 +103,14 @@ class Orchestrator:
             if job.status != "pending":
                 continue
             if not self._dependencies_met(job):
-                # Emit dequeued(requeue) only once to avoid flooding
-                if "supervisor.job.dequeued" not in job._seen_events:
-                    self._emit("supervisor.job.dequeued", {
-                        "job_id": job.job_id,
-                        "reason": "requeue",
-                        "wait_ms": int((time.monotonic() - job._queued_at) * 1000) if job._queued_at else 0,
-                        "detail": f"unmet after dependencies: {job.after}",
-                    })
-                    job._seen_events.add("supervisor.job.dequeued")
+                # Emit dequeued(requeue) every tick so operators can observe stuck jobs.
+                # With _queued_at set, wait_ms grows monotonically and shows real latency.
+                self._emit("supervisor.job.dequeued", {
+                    "job_id": job.job_id,
+                    "reason": "requeue",
+                    "wait_ms": int((time.time() - job._queued_at) * 1000) if job._queued_at else 0,
+                    "detail": f"unmet after dependencies: {job.after}",
+                })
                 continue
             self._launch_job(job)
 
@@ -328,12 +327,14 @@ class Orchestrator:
         bundle_url = parent_job.bundle_url
         target_repo = parent_job.target_repo
 
-        # First pass: compute all job_ids in this batch so we can resolve 'after' refs
+        # First pass: compute all job_ids in this batch so we can resolve 'after' refs.
+        # event_id is included in the seed so a second agent.job.requested from the same
+        # task with the same role layout produces distinct job ids (no silent collision).
         batch_ids_by_role: dict[str, list[str]] = {}
         batch_job_ids: list[str] = []
         for index, job_spec in enumerate(job_specs):
             role = job_spec.get("role", "worker")
-            job_id = self._stable_id("job", "sibling", task_id, role, str(index))
+            job_id = self._stable_id("job", "sibling", task_id, event_id, role, str(index))
             batch_job_ids.append(job_id)
             batch_ids_by_role.setdefault(role, []).append(job_id)
 
@@ -342,7 +343,7 @@ class Orchestrator:
             role = job_spec.get("role", "worker")
             sub_goal = job_spec.get("sub_goal", "")
             goal = sub_goal or parent_job.goal
-            job_id = self._stable_id("job", "sibling", task_id, role, str(index))
+            job_id = self._stable_id("job", "sibling", task_id, event_id, role, str(index))
 
             # Resolve 'after' references: roles → job_ids within this batch
             raw_after = job_spec.get("after") or []
@@ -359,13 +360,7 @@ class Orchestrator:
                         f"Job {job_id[:8]}: 'after' reference {ref!r} not found in batch"
                     )
 
-            # Emit supervisor.job.queued when job enters ready queue
-            self._emit("supervisor.job.queued", {
-                "job_id": job_id,
-                "task_id": task_id,
-                "role": role,
-            })
-
+            existing = self.state.jobs.get(job_id)
             add_job_to_state(
                 self.state,
                 job_id=job_id,
@@ -376,8 +371,15 @@ class Orchestrator:
                 goal=goal,
                 after=resolved_after,
             )
-            # Mark queued as seen so _launch_job doesn't re-emit it
-            self.state.jobs[job_id]._seen_events.add("supervisor.job.queued")
+            if existing is None:
+                # Only emit queued for genuinely new jobs; skip on idempotent replay.
+                self._emit("supervisor.job.queued", {
+                    "job_id": job_id,
+                    "task_id": task_id,
+                    "role": role,
+                    "queued_at": self.state.jobs[job_id]._queued_at,
+                })
+                self.state.jobs[job_id]._seen_events.add("supervisor.job.queued")
             logger.info(
                 f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
                 f"from {parent_job_id[:8]} after={resolved_after}"
@@ -544,10 +546,11 @@ class Orchestrator:
                 "job_id": job.job_id,
                 "task_id": job.task_id,
                 "role": job.role,
+                "queued_at": job._queued_at,
             })
 
         # Emit dequeued(launching) — dequeue from ready queue to start pod
-        wait_ms = int((time.monotonic() - job._queued_at) * 1000) if job._queued_at else 0
+        wait_ms = int((time.time() - job._queued_at) * 1000) if job._queued_at else 0
         self._emit("supervisor.job.dequeued", {
             "job_id": job.job_id,
             "reason": "launching",
@@ -555,14 +558,10 @@ class Orchestrator:
         })
 
         try:
-            pod_id = self._jobs.launch_job(job, on_exit=self._on_pod_exit)
+            pod_id = self._jobs.launch_job(
+                job, on_exit=self._on_pod_exit, emit_event=self._emit
+            )
             job.pod_id = pod_id
-            self._emit("supervisor.job.launched", {
-                "job_id": job.job_id,
-                "task_id": job.task_id,
-                "pod_id": pod_id,
-                "role": job.role,
-            })
             job.status = "active"
             logger.info(f"Launched Job {job.job_id[:8]} in pod {pod_id}")
         except Exception as exc:

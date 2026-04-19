@@ -141,6 +141,16 @@ class TaskCreatedData(BaseModel):
     model_config = {"extra": "allow"}
 
 
+# --- Trenni ControlPlane lifecycle payloads (§3.2) ---
+
+class TrenniControlPlaneData(BaseModel):
+    reason: str = ""          # e.g. "startup", "sigterm", "manual_pause"
+    tasks_known: int = 0      # number of tasks in state at time of event
+    jobs_known: int = 0       # number of jobs in state at time of event
+
+    model_config = {"extra": "allow"}
+
+
 # --- Coordinator stage payloads ---
 
 class CoordinatorStageData(BaseModel):
@@ -195,6 +205,7 @@ class SupervisorJobQueuedData(BaseModel):
     job_id: str
     task_id: str
     role: str
+    queued_at: float  # Unix epoch (time.time()) — persisted for replay-safe wait_ms
 
     model_config = {"extra": "allow"}
 
