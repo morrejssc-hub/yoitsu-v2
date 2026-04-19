@@ -108,7 +108,7 @@ class Orchestrator:
                     self._emit("supervisor.job.dequeued", {
                         "job_id": job.job_id,
                         "reason": "requeue",
-                        "wait_ms": 0,
+                        "wait_ms": int((time.monotonic() - job._queued_at) * 1000) if job._queued_at else 0,
                         "detail": f"unmet after dependencies: {job.after}",
                     })
                     job._seen_events.add("supervisor.job.dequeued")
@@ -547,10 +547,11 @@ class Orchestrator:
             })
 
         # Emit dequeued(launching) — dequeue from ready queue to start pod
+        wait_ms = int((time.monotonic() - job._queued_at) * 1000) if job._queued_at else 0
         self._emit("supervisor.job.dequeued", {
             "job_id": job.job_id,
             "reason": "launching",
-            "wait_ms": 0,  # TODO: track queued_at for accurate wait_ms
+            "wait_ms": wait_ms,
         })
 
         try:

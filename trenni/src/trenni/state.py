@@ -27,6 +27,9 @@ class JobState:
     # In-batch dependency: list of sibling job_ids or roles this job waits for.
     # Used by Supervisor to enforce launch ordering within agent.job.requested batches.
     after: list[str] = field(default_factory=list)
+    # Monotonic timestamp when the job entered the ready queue. Used to compute
+    # wait_ms on dequeued events for scheduling latency metrics (§3.3).
+    _queued_at: float = 0.0
     # Track which terminal events have arrived (for 3-layer synthesis)
     _seen_events: set[str] = field(default_factory=set, repr=False)
 
