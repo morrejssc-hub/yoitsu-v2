@@ -73,34 +73,94 @@ _bash.__tool_schema__ = {  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
-# Built-in: spawn
+# Built-in: spawn_job — request sibling jobs under same task
 # ---------------------------------------------------------------------------
 
-def _spawn(tasks: list, emitter: object, job_id: str) -> ToolResult:
-    """Request spawning of child jobs to accomplish sub-tasks.
+def _spawn_job(
+    jobs: list, emitter: object, job_id: str
+) -> ToolResult:
+    """Request spawning of sibling jobs under the same parent task.
 
-    Emits agent.job.spawn_request with a `tasks` list; Trenni's supervisor
-    consumes this to create child Jobs.
+    Emits agent.job.requested with a `jobs` list; each job inherits
+    bundle/target from the parent. Optional `after` field for in-batch deps.
     """
-    if not isinstance(tasks, list):
-        return ToolResult(success=False, output="spawn(): tasks must be a list of {goal, role} dicts")
+    if not isinstance(jobs, list):
+        return ToolResult(success=False, output="spawn_job(): jobs must be a list", kind="argument_error")
 
     from runner.emit import TraceEmitter
     if isinstance(emitter, TraceEmitter):
-        emitter.emit_event("agent.job.spawn_request", job_id=job_id, data={"tasks": tasks})
+        emitter.emit_event("agent.job.requested", job_id=job_id, data={"jobs": jobs})
 
     return ToolResult(
         success=True,
-        output=f"Spawn request submitted for {len(tasks)} task(s).",
+        output=f"Spawn request submitted for {len(jobs)} sibling job(s).",
     )
 
 
-_spawn.__is_tool__ = True  # type: ignore[attr-defined]
-_spawn.__tool_schema__ = {  # type: ignore[attr-defined]
+_spawn_job.__is_tool__ = True  # type: ignore[attr-defined]
+_spawn_job.__tool_schema__ = {  # type: ignore[attr-defined]
     "type": "function",
     "function": {
-        "name": "spawn",
-        "description": "Request spawning of child jobs to accomplish sub-tasks in parallel.",
+        "name": "spawn_job",
+        "description": "Request spawning of sibling jobs under the same parent task. Each job inherits bundle/target from the parent.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "jobs": {
+                    "type": "array",
+                    "description": "List of jobs to spawn",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "role": {"type": "string"},
+                            "sub_goal": {"type": "string"},
+                            "after": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Roles to wait for before launching",
+                            },
+                        },
+                        "required": ["role"],
+                    },
+                },
+            },
+            "required": ["jobs"],
+        },
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Built-in: spawn_task — request a new independent task
+# ---------------------------------------------------------------------------
+
+def _spawn_task(
+    tasks: list, emitter: object, job_id: str
+) -> ToolResult:
+    """Request spawning of new independent tasks.
+
+    Emits agent.task.requested with a full `tasks` list including goal, role,
+    bundle_url, and target_repo.
+    """
+    if not isinstance(tasks, list):
+        return ToolResult(success=False, output="spawn_task(): tasks must be a list", kind="argument_error")
+
+    from runner.emit import TraceEmitter
+    if isinstance(emitter, TraceEmitter):
+        emitter.emit_event("agent.task.requested", job_id=job_id, data={"tasks": tasks})
+
+    return ToolResult(
+        success=True,
+        output=f"Spawn request submitted for {len(tasks)} new task(s).",
+    )
+
+
+_spawn_task.__is_tool__ = True  # type: ignore[attr-defined]
+_spawn_task.__tool_schema__ = {  # type: ignore[attr-defined]
+    "type": "function",
+    "function": {
+        "name": "spawn_task",
+        "description": "Request spawning of new independent tasks with full spec (goal, role, bundle_url, target_repo).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -112,6 +172,8 @@ _spawn.__tool_schema__ = {  # type: ignore[attr-defined]
                         "properties": {
                             "goal": {"type": "string"},
                             "role": {"type": "string"},
+                            "bundle_url": {"type": "string"},
+                            "target_repo": {"type": "string"},
                         },
                         "required": ["goal", "role"],
                     },
@@ -129,7 +191,8 @@ _spawn.__tool_schema__ = {  # type: ignore[attr-defined]
 
 BUILTIN_TOOLS: dict[str, Callable] = {
     "bash": _bash,
-    "spawn": _spawn,
+    "spawn_job": _spawn_job,
+    "spawn_task": _spawn_task,
 }
 
 

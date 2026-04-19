@@ -1,0 +1,395 @@
+"""Tests for the event taxonomy defined in event-taxonomy.md.
+
+Verifies:
+  - All new event constants exist with correct 3-part values
+  - Old/deleted constants are removed
+  - New payload models serialize correctly
+  - No forbidden event patterns exist
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from yoitsu_contracts import events as ev
+
+
+# ===========================================================================
+# §1  Three-part naming: every constant value must be exactly source.type.step
+# ===========================================================================
+
+class TestThreePartNaming:
+    """All event type strings must follow the source.type.step convention."""
+
+    def _all_values(self) -> list[str]:
+        return [
+            v for k, v in vars(ev.EventTypes).items()
+            if isinstance(v, str) and "." in v and k.isupper()
+        ]
+
+    def test_all_events_have_exactly_three_parts(self):
+        for v in self._all_values():
+            parts = v.split(".")
+            assert len(parts) == 3, f"Event {v!r} has {len(parts)} parts, expected 3"
+
+    def test_no_underscore_in_step_segment(self):
+        """Step segments should not contain multiple semantic cuts (e.g. coordinator_post_completion_crash)."""
+        for v in self._all_values():
+            parts = v.split(".")
+            step = parts[2]
+            # Single underscore is fine (e.g. post_completion), but no camelCase mashed words
+            assert "_" not in step or step.count("_") <= 2, \
+                f"Step {step!r} in {v!r} looks like it encodes too many concepts"
+
+
+# ===========================================================================
+# §2  New constants must exist
+# ===========================================================================
+
+class TestNewConstantsExist:
+    """Every constant defined in event-taxonomy.md §5.1 must be present."""
+
+    # Trenni ControlPlane lifecycle
+    def test_trenni_control_plane_started(self):
+        assert ev.EventTypes.TRENNI_CONTROL_PLANE_STARTED == "trenni.control_plane.started"
+
+    def test_trenni_control_plane_paused(self):
+        assert ev.EventTypes.TRENNI_CONTROL_PLANE_PAUSED == "trenni.control_plane.paused"
+
+    def test_trenni_control_plane_resumed(self):
+        assert ev.EventTypes.TRENNI_CONTROL_PLANE_RESUMED == "trenni.control_plane.resumed"
+
+    def test_trenni_control_plane_terminated(self):
+        assert ev.EventTypes.TRENNI_CONTROL_PLANE_TERMINATED == "trenni.control_plane.terminated"
+
+    # Supervisor job lifecycle
+    def test_supervisor_job_queued(self):
+        assert ev.EventTypes.SUPERVISOR_JOB_QUEUED == "supervisor.job.queued"
+
+    def test_supervisor_job_dequeued(self):
+        assert ev.EventTypes.SUPERVISOR_JOB_DEQUEUED == "supervisor.job.dequeued"
+
+    def test_supervisor_job_crashed(self):
+        assert ev.EventTypes.SUPERVISOR_JOB_CRASHED == "supervisor.job.crashed"
+
+    # Coordinator stage events
+    def test_coordinator_stage_entered(self):
+        assert ev.EventTypes.COORDINATOR_STAGE_ENTERED == "coordinator.stage.entered"
+
+    def test_coordinator_stage_completed(self):
+        assert ev.EventTypes.COORDINATOR_STAGE_COMPLETED == "coordinator.stage.completed"
+
+    def test_coordinator_stage_failed(self):
+        assert ev.EventTypes.COORDINATOR_STAGE_FAILED == "coordinator.stage.failed"
+
+    # Coordinator capability events
+    def test_coordinator_capability_completed(self):
+        assert ev.EventTypes.COORDINATOR_CAPABILITY_COMPLETED == "coordinator.capability.completed"
+
+    def test_coordinator_capability_failed(self):
+        assert ev.EventTypes.COORDINATOR_CAPABILITY_FAILED == "coordinator.capability.failed"
+
+    # Coordinator analyzer events
+    def test_coordinator_analyzer_result(self):
+        assert ev.EventTypes.COORDINATOR_ANALYZER_RESULT == "coordinator.analyzer.result"
+
+    def test_coordinator_analyzer_failed(self):
+        assert ev.EventTypes.COORDINATOR_ANALYZER_FAILED == "coordinator.analyzer.failed"
+
+    # Coordinator job terminal events
+    def test_coordinator_job_completed(self):
+        assert ev.EventTypes.COORDINATOR_JOB_COMPLETED == "coordinator.job.completed"
+
+    def test_coordinator_job_failed(self):
+        assert ev.EventTypes.COORDINATOR_JOB_FAILED == "coordinator.job.failed"
+
+    # Agent spawn events (split)
+    def test_agent_job_requested(self):
+        assert ev.EventTypes.AGENT_JOB_REQUESTED == "agent.job.requested"
+
+    def test_agent_task_requested(self):
+        assert ev.EventTypes.AGENT_TASK_REQUESTED == "agent.task.requested"
+
+
+# ===========================================================================
+# §3  Retained constants must still exist
+# ===========================================================================
+
+class TestRetainedConstants:
+    """Constants from the old schema that are kept unchanged."""
+
+    def test_trigger_manual_received(self):
+        assert ev.EventTypes.TRIGGER_MANUAL_RECEIVED == "trigger.manual.received"
+
+    def test_trigger_external_received(self):
+        assert ev.EventTypes.TRIGGER_EXTERNAL_RECEIVED == "trigger.external.received"
+
+    def test_supervisor_job_launched(self):
+        assert ev.EventTypes.SUPERVISOR_JOB_LAUNCHED == "supervisor.job.launched"
+
+    def test_supervisor_job_failed(self):
+        assert ev.EventTypes.SUPERVISOR_JOB_FAILED == "supervisor.job.failed"
+
+    def test_orchestrator_task_created(self):
+        assert ev.EventTypes.ORCHESTRATOR_TASK_CREATED == "orchestrator.task.created"
+
+    def test_orchestrator_task_completed(self):
+        assert ev.EventTypes.ORCHESTRATOR_TASK_COMPLETED == "orchestrator.task.completed"
+
+    def test_orchestrator_task_failed(self):
+        assert ev.EventTypes.ORCHESTRATOR_TASK_FAILED == "orchestrator.task.failed"
+
+    def test_agent_job_started(self):
+        assert ev.EventTypes.AGENT_JOB_STARTED == "agent.job.started"
+
+    def test_agent_job_completed(self):
+        assert ev.EventTypes.AGENT_JOB_COMPLETED == "agent.job.completed"
+
+    def test_agent_job_failed(self):
+        assert ev.EventTypes.AGENT_JOB_FAILED == "agent.job.failed"
+
+    def test_agent_llm_request(self):
+        assert ev.EventTypes.AGENT_LLM_REQUEST == "agent.llm.request"
+
+    def test_agent_llm_response(self):
+        assert ev.EventTypes.AGENT_LLM_RESPONSE == "agent.llm.response"
+
+    def test_agent_tool_called(self):
+        assert ev.EventTypes.AGENT_TOOL_CALLED == "agent.tool.called"
+
+    def test_agent_tool_result(self):
+        assert ev.EventTypes.AGENT_TOOL_RESULT == "agent.tool.result"
+
+
+# ===========================================================================
+# §4  Deleted constants must NOT exist
+# ===========================================================================
+
+class TestDeletedConstantsRemoved:
+    """Old constants that must be removed per event-taxonomy.md §5.1."""
+
+    def test_no_supervisor_coordinator_post_completion_crash(self):
+        assert not hasattr(ev.EventTypes, "SUPERVISOR_COORDINATOR_POST_COMPLETION_CRASH")
+
+    def test_no_runtime_job_completed(self):
+        assert not hasattr(ev.EventTypes, "RUNTIME_JOB_COMPLETED")
+
+    def test_no_runtime_job_failed(self):
+        assert not hasattr(ev.EventTypes, "RUNTIME_JOB_FAILED")
+
+    def test_no_agent_job_spawn_request(self):
+        assert not hasattr(ev.EventTypes, "AGENT_JOB_SPAWN_REQUEST")
+
+    def test_no_agent_stage_transition(self):
+        assert not hasattr(ev.EventTypes, "AGENT_STAGE_TRANSITION")
+
+    def test_no_observation_stage_timeout(self):
+        assert not hasattr(ev.EventTypes, "OBSERVATION_STAGE_TIMEOUT")
+
+    def test_no_observation_analyzer_failed(self):
+        assert not hasattr(ev.EventTypes, "OBSERVATION_ANALYZER_FAILED")
+
+
+# ===========================================================================
+# §5  New payload models
+# ===========================================================================
+
+class TestCoordinatorStageData:
+    def test_minimal(self):
+        d = ev.CoordinatorStageData(job_id="j1", stage="prepare")
+        assert d.job_id == "j1"
+        assert d.stage == "prepare"
+        assert d.duration_ms == 0
+        assert d.error == ""
+
+    def test_completed(self):
+        d = ev.CoordinatorStageData(job_id="j1", stage="capabilities", duration_ms=500)
+        payload = ev.event_data(d)
+        assert payload["duration_ms"] == 500
+
+    def test_failed(self):
+        d = ev.CoordinatorStageData(job_id="j1", stage="finalize", error="boom")
+        payload = ev.event_data(d)
+        assert payload["error"] == "boom"
+
+
+class TestCoordinatorCapabilityData:
+    def test_minimal(self):
+        d = ev.CoordinatorCapabilityData(job_id="j1", name="git", phase="setup")
+        assert d.name == "git"
+        assert d.phase == "setup"
+
+    def test_with_details(self):
+        d = ev.CoordinatorCapabilityData(
+            job_id="j1", name="git", phase="finalize",
+            details={"commit_sha": "abc123"},
+        )
+        payload = ev.event_data(d)
+        assert payload["details"]["commit_sha"] == "abc123"
+
+    def test_failed(self):
+        d = ev.CoordinatorCapabilityData(
+            job_id="j1", name="s3", phase="setup",
+            error="bucket not found",
+        )
+        payload = ev.event_data(d)
+        assert payload["error"] == "bucket not found"
+
+
+class TestCoordinatorAnalyzerData:
+    def test_result(self):
+        d = ev.CoordinatorAnalyzerData(
+            job_id="j1", name="complexity",
+            duration_ms=100, output={"cyclomatic": 42},
+        )
+        payload = ev.event_data(d)
+        assert payload["name"] == "complexity"
+        assert payload["output"]["cyclomatic"] == 42
+
+    def test_failed(self):
+        d = ev.CoordinatorAnalyzerData(
+            job_id="j1", name="coverage",
+            error="timeout",
+        )
+        payload = ev.event_data(d)
+        assert payload["error"] == "timeout"
+
+
+class TestCoordinatorJobFailedData:
+    def test_minimal(self):
+        d = ev.CoordinatorJobFailedData(job_id="j1", stage="finalize", error="cap failed")
+        payload = ev.event_data(d)
+        assert payload["stage"] == "finalize"
+        assert payload["error"] == "cap failed"
+
+    def test_with_traceback(self):
+        d = ev.CoordinatorJobFailedData(
+            job_id="j1", stage="prepare",
+            error="ImportError", traceback="Traceback...", code="E001",
+        )
+        payload = ev.event_data(d)
+        assert payload["traceback"] == "Traceback..."
+        assert payload["code"] == "E001"
+
+
+class TestSupervisorJobQueuedData:
+    def test_minimal(self):
+        d = ev.SupervisorJobQueuedData(job_id="j1", task_id="t1", role="worker", queued_at=1_700_000_000.0)
+        payload = ev.event_data(d)
+        assert payload["role"] == "worker"
+        assert payload["queued_at"] == 1_700_000_000.0
+
+
+class TestSupervisorJobDequeuedData:
+    def test_launching(self):
+        d = ev.SupervisorJobDequeuedData(job_id="j1", reason="launching", wait_ms=250)
+        payload = ev.event_data(d)
+        assert payload["reason"] == "launching"
+        assert payload["wait_ms"] == 250
+
+    def test_conditions_lost(self):
+        d = ev.SupervisorJobDequeuedData(
+            job_id="j1", reason="conditions_lost",
+            wait_ms=100, detail="task cancelled",
+        )
+        assert d.reason == "conditions_lost"
+
+    def test_cancelled(self):
+        d = ev.SupervisorJobDequeuedData(job_id="j1", reason="cancelled", wait_ms=50)
+        assert d.reason == "cancelled"
+
+    def test_requeue(self):
+        d = ev.SupervisorJobDequeuedData(job_id="j1", reason="requeue", wait_ms=75)
+        assert d.reason == "requeue"
+
+
+class TestSupervisorJobCrashedData:
+    def test_minimal(self):
+        d = ev.SupervisorJobCrashedData(job_id="j1", pod_id="p1", exit_code=137)
+        payload = ev.event_data(d)
+        assert payload["exit_code"] == 137
+        assert payload["phase"] == "post_success"
+
+
+class TestAgentJobRequestedData:
+    def test_single_job(self):
+        d = ev.AgentJobRequestedData(
+            job_id="j1",
+            jobs=[ev.JobRequest(role="worker", sub_goal="implement")],
+        )
+        payload = ev.event_data(d)
+        assert len(payload["jobs"]) == 1
+        assert payload["jobs"][0]["role"] == "worker"
+
+    def test_with_dependencies(self):
+        d = ev.AgentJobRequestedData(
+            job_id="j1",
+            jobs=[
+                ev.JobRequest(role="worker"),
+                ev.JobRequest(role="worker"),
+                ev.JobRequest(role="evaluator", after=["worker"]),
+            ],
+        )
+        payload = ev.event_data(d)
+        assert payload["jobs"][2]["after"] == ["worker"]
+
+
+class TestAgentTaskRequestedData:
+    def test_single_task(self):
+        d = ev.AgentTaskRequestedData(
+            job_id="j1",
+            tasks=[ev.TaskRequest(goal="solve X", role="planner")],
+        )
+        payload = ev.event_data(d)
+        assert payload["tasks"][0]["goal"] == "solve X"
+
+    def test_with_bundle_and_target(self):
+        d = ev.AgentTaskRequestedData(
+            job_id="j1",
+            tasks=[ev.TaskRequest(
+                goal="solve X", role="planner",
+                bundle_url="https://...", target_repo="https://...",
+            )],
+        )
+        assert d.tasks[0].bundle_url == "https://..."
+
+
+# ===========================================================================
+# §6  Legacy model aliases must still exist
+# ===========================================================================
+
+class TestLegacyAliases:
+    def test_job_started_event_exists(self):
+        assert hasattr(ev, "JobStartedEvent")
+
+    def test_job_completed_event_exists(self):
+        assert hasattr(ev, "JobCompletedEvent")
+
+    def test_job_failed_event_exists(self):
+        assert hasattr(ev, "JobFailedEvent")
+
+
+# ===========================================================================
+# §7  SpawnTask and SpawnRequestData are replaced
+# ===========================================================================
+
+class TestSpawnModelsReplaced:
+    """Old SpawnTask / SpawnRequestData should be removed; new JobRequest / TaskRequest used."""
+
+    def test_no_spawn_request_data(self):
+        assert not hasattr(ev, "SpawnRequestData")
+
+    def test_no_spawn_task(self):
+        assert not hasattr(ev, "SpawnTask")
+
+    def test_job_request_exists(self):
+        assert hasattr(ev, "JobRequest")
+
+    def test_task_request_exists(self):
+        assert hasattr(ev, "TaskRequest")
+
+    def test_agent_job_requested_data_exists(self):
+        assert hasattr(ev, "AgentJobRequestedData")
+
+    def test_agent_task_requested_data_exists(self):
+        assert hasattr(ev, "AgentTaskRequestedData")

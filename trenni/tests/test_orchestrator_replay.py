@@ -1,10 +1,10 @@
 from types import SimpleNamespace
 
-from trenni.task_manager import TaskManager
+from trenni.orchestrator import Orchestrator
 from trenni.state import TaskState
 
 
-class _FakeJobManager:
+class _FakeSupervisor:
     pass
 
 
@@ -16,7 +16,7 @@ def _settings():
 
 
 def test_rebuild_state_preserves_root_job_identity() -> None:
-    sup = TaskManager(_settings(), _FakeJobManager())
+    sup = Orchestrator(_settings(), _FakeSupervisor())
 
     events = [
         {
@@ -46,7 +46,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
             "type": "supervisor.job.launched",
             "ts": "2026-01-01T00:00:01+00:00",
             "data": {
-                "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),
+                "job_id": Orchestrator._stable_id("job", "root", "task-1", "worker"),
                 "task_id": "task-1",
                 "pod_id": "yoitsu-job-1",
                 "role": "worker",
@@ -57,16 +57,16 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
             "type": "agent.job.completed",
             "ts": "2026-01-01T00:00:02+00:00",
             "data": {
-                "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),
+                "job_id": Orchestrator._stable_id("job", "root", "task-1", "worker"),
                 "task_id": "task-1",
             },
         },
         {
             "id": "evt-runtime-done",
-            "type": "runtime.job.completed",
+            "type": "coordinator.job.completed",
             "ts": "2026-01-01T00:00:03+00:00",
             "data": {
-                "job_id": TaskManager._stable_id("job", "root", "task-1", "worker"),
+                "job_id": Orchestrator._stable_id("job", "root", "task-1", "worker"),
                 "task_id": "task-1",
             },
         },
@@ -77,7 +77,7 @@ def test_rebuild_state_preserves_root_job_identity() -> None:
     # Replay must not queue any emissions
     assert sup.drain_emissions() == []
 
-    job_id = TaskManager._stable_id("job", "root", "task-1", "worker")
+    job_id = Orchestrator._stable_id("job", "root", "task-1", "worker")
     assert list(sup.state.jobs) == [job_id]
     assert sup.state.jobs[job_id].status == "completed"
     assert sup.state.jobs[job_id].pod_id == "yoitsu-job-1"
@@ -91,7 +91,7 @@ def test_replay_does_not_add_to_emitted_when_task_created_missing() -> None:
     """If orchestrator.task.created is missing from the log (crash window),
     replay must NOT mark the task as emitted so emit_pending_task_creations()
     can recover it."""
-    sup = TaskManager(_settings(), _FakeJobManager())
+    sup = Orchestrator(_settings(), _FakeSupervisor())
 
     # Only the trigger — orchestrator.task.created was never persisted
     events = [
@@ -125,7 +125,7 @@ def test_replay_does_not_add_to_emitted_when_task_created_missing() -> None:
 
 def test_requeue_emissions_preserves_order_on_partial_drain() -> None:
     """_requeue_emissions must restore unsent events at the front of the queue."""
-    sup = TaskManager(_settings(), _FakeJobManager())
+    sup = Orchestrator(_settings(), _FakeSupervisor())
     sup.state.tasks["t1"] = TaskState(task_id="t1", goal="a", bundle_url="x")
     sup.state.tasks["t2"] = TaskState(task_id="t2", goal="b", bundle_url="x")
 

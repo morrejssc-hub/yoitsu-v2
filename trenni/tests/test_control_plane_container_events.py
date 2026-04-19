@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from trenni.control_plane import ControlPlane
 
 
-class _FakeTaskManager:
+class _FakeOrchestrator:
     def __init__(self) -> None:
         self.state = SimpleNamespace(
             jobs={
@@ -85,7 +85,7 @@ def _settings() -> SimpleNamespace:
 
 
 def test_start_container_emits_supervisor_container_started(monkeypatch) -> None:
-    tm = _FakeTaskManager()
+    tm = _FakeOrchestrator()
     cp = ControlPlane(_settings(), tm)
     emitted: list[tuple[str, dict]] = []
     monkeypatch.setattr(cp._pasloe, "append_event", lambda event_type, *, data: emitted.append((event_type, data)))
@@ -116,7 +116,7 @@ def test_start_container_emits_supervisor_container_started(monkeypatch) -> None
 
 
 def test_stop_container_emits_only_when_removed(monkeypatch) -> None:
-    tm = _FakeTaskManager()
+    tm = _FakeOrchestrator()
     cp = ControlPlane(_settings(), tm)
     emitted: list[tuple[str, dict]] = []
     monkeypatch.setattr(cp._pasloe, "append_event", lambda event_type, *, data: emitted.append((event_type, data)))
@@ -144,7 +144,7 @@ def test_stop_container_emits_only_when_removed(monkeypatch) -> None:
 
 
 def test_container_audit_emit_failure_does_not_raise(monkeypatch) -> None:
-    tm = _FakeTaskManager()
+    tm = _FakeOrchestrator()
     cp = ControlPlane(_settings(), tm)
 
     def fail(event_type: str, *, data: dict) -> None:

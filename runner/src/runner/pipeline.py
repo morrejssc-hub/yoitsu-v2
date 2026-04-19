@@ -66,7 +66,7 @@ def run_pipeline(config: RunnerConfig) -> None:
         # ----------------------------------------------------------------
         # Stage 1: Preparation
         # ----------------------------------------------------------------
-        _emit_stage(emitter, job_id, "init", "preparation")
+        _emit_stage(emitter, job_id, "init", "prepare")
         logger.info(f"[{job_id}] Stage 1: Preparation")
 
         if not bundle_path.is_dir():
@@ -102,7 +102,7 @@ def run_pipeline(config: RunnerConfig) -> None:
         # ----------------------------------------------------------------
         # Stage 2: Context
         # ----------------------------------------------------------------
-        _emit_stage(emitter, job_id, "preparation", "context")
+        _emit_stage(emitter, job_id, "prepare", "context")
         logger.info(f"[{job_id}] Stage 2: Context")
 
         system_prompt = resolve_system_prompt(spec, bundle_path)
@@ -137,7 +137,7 @@ def run_pipeline(config: RunnerConfig) -> None:
         # ----------------------------------------------------------------
         # Stage 4: Finalization
         # ----------------------------------------------------------------
-        _emit_stage(emitter, job_id, "agent_loop", "finalization")
+        _emit_stage(emitter, job_id, "agent_loop", "finalize")
         logger.info(f"[{job_id}] Stage 4: Finalization")
 
         if spec.finalization_fn:
@@ -296,9 +296,11 @@ def _run_agent_loop(
 # ---------------------------------------------------------------------------
 
 def _emit_stage(emitter: TraceEmitter, job_id: str, from_: str, to: str) -> None:
-    emitter.emit_event("agent.stage.transition", job_id=job_id, data={
-        "from_stage": from_,
-        "to_stage": to,
+    # Per event-taxonomy.md §3.5 (Scheme A): runner emits coordinator.stage.*
+    # source = coordinator (logical归属), not agent (physical emitter)
+    emitter.emit_event("coordinator.stage.entered", job_id=job_id, data={
+        "job_id": job_id,
+        "stage": to,
     })
 
 

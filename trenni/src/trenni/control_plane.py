@@ -1,7 +1,7 @@
 """Trenni ControlPlane: outermost layer owning all Pasloe and external I/O.
 
-Orchestrates TaskManager by feeding it events, draining its emission queue,
-and writing to Pasloe. TaskManager never imports or calls Pasloe directly.
+Orchestrates Orchestrator by feeding it events, draining its emission queue,
+and writing to Pasloe. Orchestrator never imports or calls Pasloe directly.
 """
 
 from __future__ import annotations
@@ -13,14 +13,14 @@ from loguru import logger
 from yoitsu_contracts.client import PasloeClient
 
 from trenni.settings import TrenniSettings
-from trenni.task_manager import TaskManager
+from trenni.orchestrator import Orchestrator
 
 
 class ControlPlane:
-    def __init__(self, settings: TrenniSettings, task_manager: TaskManager) -> None:
+    def __init__(self, settings: TrenniSettings, orchestrator: Orchestrator) -> None:
         self._settings = settings
         self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
-        self._tm = task_manager
+        self._tm = orchestrator
 
     # ------------------------------------------------------------------
     # Public API
@@ -29,8 +29,8 @@ class ControlPlane:
     def rebuild_state(self) -> None:
         """Full replay from the beginning of the event log (crash recovery).
 
-        Feeds historical events to TaskManager.replay() in batches.
-        TaskManager suppresses all emissions during replay.
+        Feeds historical events to Orchestrator.replay() in batches.
+        Orchestrator suppresses all emissions during replay.
         """
         logger.info("Rebuilding state from event log…")
         cursor = None
@@ -53,7 +53,7 @@ class ControlPlane:
 
     # ------------------------------------------------------------------
     # Container API forwarding — Coordinator requests arrive here and are
-    # funneled through TaskManager (policy) → JobManager (runtime).
+    # funneled through Orchestrator (policy) → Supervisor (runtime).
     # ------------------------------------------------------------------
 
     def resolve_pod_by_token(self, token: str) -> str | None:
@@ -123,12 +123,12 @@ class ControlPlane:
     # ------------------------------------------------------------------
 
     def _tick(self) -> None:
-        # Poll new events from Pasloe, process them in TaskManager
+        # Poll new events from Pasloe, process them in Orchestrator
         events, _ = self._pasloe.poll_events(cursor=self._tm.state.cursor)
         self._tm.process_events(events)
         self._drain()
 
-        # Launch any jobs TaskManager decided to start
+        # Launch any jobs Orchestrator decided to start
         self._tm.launch_ready_jobs()
         self._drain()
 
@@ -140,7 +140,7 @@ class ControlPlane:
         self._drain()
 
     def _drain(self) -> None:
-        """Flush TaskManager's pending emissions to Pasloe.
+        """Flush Orchestrator's pending emissions to Pasloe.
 
         Processes one event at a time. On failure, re-queues the unsent
         events at the front of the emission buffer so the next tick retries

@@ -1,4 +1,4 @@
-"""Trenni entry point: starts the Container API server + task manager loop."""
+"""Trenni entry point: starts the Container API server + orchestrator loop."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from loguru import logger
 
 from trenni.container_api import app, init as init_container_api
 from trenni.control_plane import ControlPlane
-from trenni.job_manager import JobManager
+from trenni.orchestrator import Orchestrator
 from trenni.settings import TrenniSettings
-from trenni.task_manager import TaskManager
+from trenni.supervisor import Supervisor
 
 
 def _runtime_api_url(settings: TrenniSettings) -> str:
@@ -29,18 +29,18 @@ def main() -> None:
 
     settings = TrenniSettings()
 
-    job_manager = JobManager(
+    supervisor = Supervisor(
         pasloe_url=settings.pasloe_url,
         trenni_url=_runtime_api_url(settings),
         coordinator_image=settings.coordinator_image,
         agent_image=settings.agent_image,
     )
 
-    task_manager = TaskManager(settings, job_manager)
-    control_plane = ControlPlane(settings, task_manager)
+    orchestrator = Orchestrator(settings, supervisor)
+    control_plane = ControlPlane(settings, orchestrator)
 
     # Wire the container API to the ControlPlane façade. All forwarding to
-    # TaskManager (policy) and JobManager (runtime) flows through that layer.
+    # Orchestrator (policy) and Supervisor (runtime) flows through that layer.
     init_container_api(control_plane)
 
     # Run the control plane in a background thread.

@@ -1,7 +1,7 @@
 """Job lifecycle management: pod create + coordinator boot + watcher.
 
 Backend: Podman CLI via subprocess. Owns pod-scoped credentials and the
-mapping pod_id → coordinator container, so the TaskManager only sees
+mapping pod_id → coordinator container, so the Orchestrator only sees
 the high-level launch_job / destroy_job interface.
 """
 
@@ -32,7 +32,7 @@ def _run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
     return result
 
 
-class JobManager:
+class Supervisor:
     def __init__(
         self,
         *,
@@ -54,7 +54,7 @@ class JobManager:
         self._coordinator_containers: dict[str, str] = {}
 
     # ------------------------------------------------------------------
-    # High-level: TaskManager calls these.
+    # High-level: Orchestrator calls these.
     # ------------------------------------------------------------------
 
     def launch_job(
@@ -62,17 +62,27 @@ class JobManager:
         job: JobState,
         *,
         on_exit: Callable[[str, str, int], None],
+        emit_event: Callable[[str, dict], None] | None = None,
     ) -> str:
         """Create the pod, start its Coordinator, and begin watching for exit.
 
-        Raises on any setup failure. Caller (TaskManager) is responsible for
-        emitting the supervisor.job.launched / supervisor.job.failed events.
+        Raises on any setup failure. On success, emits supervisor.job.launched
+        via emit_event (if provided) — keeping the emitter co-located with the
+        pod lifecycle operation. The failure path (supervisor.job.failed) remains
+        in Orchestrator since it catches the exception from this call.
         """
         pod_id = self._pod_id_for_job(job.job_id)
         self._create_pod(pod_id)
         coordinator_name = self._start_coordinator(pod_id, job)
         self._coordinator_containers[pod_id] = coordinator_name
         self._watch_pod_async(pod_id, job.job_id, coordinator_name, on_exit=on_exit)
+        if emit_event is not None:
+            emit_event("supervisor.job.launched", {
+                "job_id": job.job_id,
+                "task_id": job.task_id,
+                "pod_id": pod_id,
+                "role": job.role,
+            })
         return pod_id
 
     def destroy_job(self, pod_id: str) -> None:

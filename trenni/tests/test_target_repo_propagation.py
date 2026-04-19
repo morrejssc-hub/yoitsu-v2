@@ -1,23 +1,23 @@
 from types import SimpleNamespace
 
-from trenni.task_manager import TaskManager
+from trenni.orchestrator import Orchestrator
 from trenni.state import TaskState, add_job_to_state
 
 
-class _FakeJobManager:
+class _FakeSupervisor:
     pass
 
 
-def _new_task_manager():
+def _new_orchestrator():
     settings = SimpleNamespace(
         poll_interval_seconds=1.0,
         supervisor_backfill_seconds=30.0,
     )
-    return TaskManager(settings, _FakeJobManager())
+    return Orchestrator(settings, _FakeSupervisor())
 
 
 def test_trigger_carries_target_repo() -> None:
-    sup = _new_task_manager()
+    sup = _new_orchestrator()
     sup._handle_trigger(
         {
             "task_id": "task-1",
@@ -33,7 +33,7 @@ def test_trigger_carries_target_repo() -> None:
 
 
 def test_trigger_defaults_target_repo_to_bundle() -> None:
-    sup = _new_task_manager()
+    sup = _new_orchestrator()
     sup._handle_trigger(
         {
             "task_id": "task-1",
@@ -47,7 +47,7 @@ def test_trigger_defaults_target_repo_to_bundle() -> None:
 
 
 def test_spawn_inherits_parent_target_repo() -> None:
-    sup = _new_task_manager()
+    sup = _new_orchestrator()
     sup.state.tasks["task-parent"] = TaskState(
         task_id="task-parent",
         goal="p",
@@ -63,10 +63,10 @@ def test_spawn_inherits_parent_target_repo() -> None:
         goal="p",
     )
 
-    sup._handle_spawn_request(
+    sup._handle_job_requested(
         {
             "job_id": "job-parent",
-            "tasks": [{"goal": "child", "role": "worker"}],
+            "jobs": [{"role": "worker", "sub_goal": "child"}],
         }
     )
 

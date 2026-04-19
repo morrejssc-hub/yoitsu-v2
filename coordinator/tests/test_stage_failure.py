@@ -91,7 +91,7 @@ def _install_success_harness(
         artifacts_path,
         emitter_arg,
     ) -> bool:
-        emitter_arg.emit("runtime.job.completed", {
+        emitter_arg.emit("coordinator.job.completed", {
             "job_id": cfg.job_id,
             "task_id": cfg.task_id,
             "bundle_sha": prepare_result_arg.bundle_sha,
@@ -138,7 +138,7 @@ def test_main_emits_runtime_job_failed_with_stage_for_stage_exceptions(
 
     assert excinfo.value.code == 1
     assert harness.emitter.closed is True
-    assert harness.emitter.emitted[-1][0] == "runtime.job.failed"
+    assert harness.emitter.emitted[-1][0] == "coordinator.job.failed"
     assert harness.emitter.emitted[-1][1]["stage"] == stage_name
     assert harness.emitter.emitted[-1][1]["error"] == f"{stage_name} exploded"
     assert harness.emitter.emitted[-1][1]["job_id"] == "job-123"
@@ -159,10 +159,12 @@ def test_post_success_exception_currently_emits_failed_after_completed(
         main()
 
     assert excinfo.value.code == 1
-    assert [event_type for event_type, _ in harness.emitter.emitted] == [
-        "runtime.job.completed",
-        "runtime.job.failed",
-    ]
+    event_types = [et for et, _ in harness.emitter.emitted]
+    # Stage events are now emitted per phase
+    assert "coordinator.job.completed" in event_types
+    assert "coordinator.job.failed" in event_types
+    # job.completed comes before job.failed (post_success runs after finalize)
+    assert event_types.index("coordinator.job.completed") < event_types.index("coordinator.job.failed")
     assert harness.emitter.emitted[-1][1]["stage"] == "post_success"
 
 
@@ -210,7 +212,7 @@ def test_stage_finalize_agent_failure_payload_includes_stage_field(
     assert success is False
     assert emitted == [
         (
-            "runtime.job.failed",
+            "coordinator.job.failed",
             {
                 "job_id": "job-123",
                 "task_id": "task-456",

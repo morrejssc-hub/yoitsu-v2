@@ -1,6 +1,6 @@
 """detail_jobs — domain detail for *.job.* events.
 
-Covers all layers: agent.job.*, supervisor.job.*, runtime.job.*
+Covers all layers: agent.job.*, supervisor.job.*, coordinator.job.*
 State = last segment of event type (started, completed, failed, launched, …).
 """
 
@@ -192,11 +192,11 @@ async def get_job_terminal(
 
     if _has("supervisor", "failed"):
         return {"state": "failed", "cause": "supervisor"}
-    if _has("runtime", "failed"):
+    if _has("coordinator", "failed"):
         return {"state": "failed", "cause": "finalize"}
     if _has("agent", "failed"):
         return {"state": "failed", "cause": "agent"}
-    if _has("runtime", "completed") and _has("agent", "completed"):
+    if _has("coordinator", "completed") and _has("agent", "completed"):
         return {"state": "completed", "cause": None}
     return {"state": "indeterminate", "cause": None}
 

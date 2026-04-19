@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from coordinator.capability import (
+from yoitsu_contracts.capability import (
     CapabilityContext,
     CapabilityError,
     CapabilityResult,
@@ -107,7 +107,7 @@ def test_capability_result_defaults() -> None:
 
 def test_capability_error() -> None:
     """CapabilityError should contain capability name, error, and events."""
-    events = [EventSpec(type="capability.failed", data={"job_id": "test"})]
+    events = [EventSpec(type="coordinator.capability.failed", data={"job_id": "test"})]
     exc = CapabilityError("test_cap", "Something failed", events)
     assert exc.capability_name == "test_cap"
     assert exc.error == "Something failed"
@@ -125,8 +125,24 @@ def test_run_capability_setup_collects_events() -> None:
         return CapabilityResult(
             ok=True,
             events=[
-                EventSpec(type="capability.test.started", data={"job_id": ctx.job_id}),
-                EventSpec(type="capability.test.ready", data={"port": 8080}),
+                EventSpec(
+                    type="coordinator.capability.completed",
+                    data={
+                        "job_id": ctx.job_id,
+                        "name": "test_cap",
+                        "phase": "setup",
+                        "details": {"step": "started"},
+                    },
+                ),
+                EventSpec(
+                    type="coordinator.capability.completed",
+                    data={
+                        "job_id": ctx.job_id,
+                        "name": "test_cap",
+                        "phase": "setup",
+                        "details": {"step": "ready", "port": 8080},
+                    },
+                ),
             ],
         )
 
@@ -148,10 +164,11 @@ def test_run_capability_setup_collects_events() -> None:
     events = run_capability_setup([cap_module], ctx)
 
     assert len(events) == 2
-    assert events[0].type == "capability.test.started"
-    assert events[0].data == {"job_id": "job-123"}
-    assert events[1].type == "capability.test.ready"
-    assert events[1].data == {"port": 8080}
+    assert events[0].type == "coordinator.capability.completed"
+    assert events[0].data["name"] == "test_cap"
+    assert events[0].data["details"]["step"] == "started"
+    assert events[1].type == "coordinator.capability.completed"
+    assert events[1].data["details"]["port"] == 8080
 
 
 def test_run_capability_finalize_collects_events() -> None:
@@ -167,7 +184,15 @@ def test_run_capability_finalize_collects_events() -> None:
         return CapabilityResult(
             ok=True,
             events=[
-                EventSpec(type="capability.test.stopped", data={"job_id": ctx.job_id}),
+                EventSpec(
+                    type="coordinator.capability.completed",
+                    data={
+                        "job_id": ctx.job_id,
+                        "name": "test_cap",
+                        "phase": "finalize",
+                        "details": {"step": "stopped"},
+                    },
+                ),
             ],
         )
 
@@ -187,8 +212,9 @@ def test_run_capability_finalize_collects_events() -> None:
     events = run_capability_finalize([cap_module], ctx)
 
     assert len(events) == 1
-    assert events[0].type == "capability.test.stopped"
-    assert events[0].data == {"job_id": "job-123"}
+    assert events[0].type == "coordinator.capability.completed"
+    assert events[0].data["phase"] == "finalize"
+    assert events[0].data["details"]["step"] == "stopped"
 
 
 def test_run_capability_setup_raises_on_failure() -> None:
@@ -199,7 +225,17 @@ def test_run_capability_setup_raises_on_failure() -> None:
     def setup(ctx: CapabilityContext) -> CapabilityResult:
         return CapabilityResult(
             ok=False,
-            events=[EventSpec(type="capability.fail.attempted", data={"job_id": ctx.job_id})],
+            events=[
+                EventSpec(
+                    type="coordinator.capability.failed",
+                    data={
+                        "job_id": ctx.job_id,
+                        "name": "fail_cap",
+                        "phase": "setup",
+                        "details": {"step": "attempted"},
+                    },
+                ),
+            ],
             error="Setup failed",
         )
 
@@ -225,10 +261,11 @@ def test_run_capability_setup_raises_on_failure() -> None:
     assert exc_info.value.error == "Setup failed"
     # Should include the original events plus capability.failed
     assert len(exc_info.value.events) == 2
-    assert exc_info.value.events[0].type == "capability.fail.attempted"
-    assert exc_info.value.events[1].type == "capability.failed"
-    assert exc_info.value.events[1].data["capability_name"] == "fail_cap"
-    assert exc_info.value.events[1].data["stage"] == "setup"
+    assert exc_info.value.events[0].type == "coordinator.capability.failed"
+    assert exc_info.value.events[0].data["details"]["step"] == "attempted"
+    assert exc_info.value.events[1].type == "coordinator.capability.failed"
+    assert exc_info.value.events[1].data["name"] == "fail_cap"
+    assert exc_info.value.events[1].data["phase"] == "setup"
 
 
 def test_run_capability_finalize_raises_on_failure() -> None:
@@ -242,7 +279,17 @@ def test_run_capability_finalize_raises_on_failure() -> None:
     def finalize(ctx: CapabilityContext) -> CapabilityResult:
         return CapabilityResult(
             ok=False,
-            events=[EventSpec(type="capability.fail.cleanup_started", data={})],
+            events=[
+                EventSpec(
+                    type="coordinator.capability.failed",
+                    data={
+                        "job_id": ctx.job_id,
+                        "name": "fail_cap",
+                        "phase": "finalize",
+                        "details": {"step": "cleanup_started"},
+                    },
+                ),
+            ],
             error="Cleanup failed",
         )
 
@@ -263,8 +310,8 @@ def test_run_capability_finalize_raises_on_failure() -> None:
 
     assert exc_info.value.capability_name == "fail_cap"
     assert exc_info.value.error == "Cleanup failed"
-    assert exc_info.value.events[1].type == "capability.failed"
-    assert exc_info.value.events[1].data["stage"] == "finalize"
+    assert exc_info.value.events[1].type == "coordinator.capability.failed"
+    assert exc_info.value.events[1].data["phase"] == "finalize"
 
 
 def test_run_capability_setup_handles_legacy_capabilities() -> None:
@@ -324,21 +371,33 @@ def test_run_capability_setup_handles_legacy_exceptions() -> None:
 
     assert exc_info.value.capability_name == "legacy_raise"
     assert exc_info.value.error == "Legacy error"
-    assert exc_info.value.events[0].type == "capability.failed"
-    assert exc_info.value.events[0].data["stage"] == "setup"
+    assert exc_info.value.events[0].type == "coordinator.capability.failed"
+    assert exc_info.value.events[0].data["phase"] == "setup"
 
 
 def test_multiple_capabilities_all_success() -> None:
     """Multiple successful capabilities should aggregate events."""
     cap1 = ModuleType("_cap_one")
     cap1.__name__ = "_cap_one"
-    cap1.setup = lambda ctx: CapabilityResult(ok=True, events=[EventSpec("cap1.event", {"a": 1})])
-    cap1.finalize = lambda ctx: CapabilityResult(ok=True, events=[EventSpec("cap1.finalize", {})])
+    cap1.setup = lambda ctx: CapabilityResult(
+        ok=True,
+        events=[EventSpec("coordinator.capability.completed", {"name": "one", "phase": "setup", "details": {"a": 1}})],
+    )
+    cap1.finalize = lambda ctx: CapabilityResult(
+        ok=True,
+        events=[EventSpec("coordinator.capability.completed", {"name": "one", "phase": "finalize"})],
+    )
 
     cap2 = ModuleType("_cap_two")
     cap2.__name__ = "_cap_two"
-    cap2.setup = lambda ctx: CapabilityResult(ok=True, events=[EventSpec("cap2.event", {"b": 2})])
-    cap2.finalize = lambda ctx: CapabilityResult(ok=True, events=[EventSpec("cap2.finalize", {})])
+    cap2.setup = lambda ctx: CapabilityResult(
+        ok=True,
+        events=[EventSpec("coordinator.capability.completed", {"name": "two", "phase": "setup", "details": {"b": 2}})],
+    )
+    cap2.finalize = lambda ctx: CapabilityResult(
+        ok=True,
+        events=[EventSpec("coordinator.capability.completed", {"name": "two", "phase": "finalize"})],
+    )
 
     ctx = CapabilityContext(
         job_id="job-123",
@@ -351,13 +410,14 @@ def test_multiple_capabilities_all_success() -> None:
 
     setup_events = run_capability_setup([cap1, cap2], ctx)
     assert len(setup_events) == 2
-    assert setup_events[0].type == "cap1.event"
-    assert setup_events[1].type == "cap2.event"
+    assert setup_events[0].type == "coordinator.capability.completed"
+    assert setup_events[0].data["name"] == "one"
+    assert setup_events[1].data["name"] == "two"
 
     finalize_events = run_capability_finalize([cap1, cap2], ctx)
     assert len(finalize_events) == 2
-    assert finalize_events[0].type == "cap1.finalize"
-    assert finalize_events[1].type == "cap2.finalize"
+    assert finalize_events[0].data["name"] == "one"
+    assert finalize_events[1].data["name"] == "two"
 
 
 def test_capability_failure_preserves_previous_events() -> None:
@@ -370,7 +430,17 @@ def test_capability_failure_preserves_previous_events() -> None:
     cap1.__name__ = "_cap_first"
     cap1.setup = lambda ctx: CapabilityResult(
         ok=True,
-        events=[EventSpec("cap1.started", {"job_id": ctx.job_id})],
+        events=[
+            EventSpec(
+                "coordinator.capability.completed",
+                {
+                    "job_id": ctx.job_id,
+                    "name": "first",
+                    "phase": "setup",
+                    "details": {"step": "started"},
+                },
+            )
+        ],
     )
     cap1.finalize = lambda ctx: CapabilityResult(ok=True)
 
@@ -397,11 +467,68 @@ def test_capability_failure_preserves_previous_events() -> None:
 
     # Should include cap1's event AND the capability.failed event
     assert len(exc_info.value.events) == 2
-    assert exc_info.value.events[0].type == "cap1.started"
-    assert exc_info.value.events[0].data == {"job_id": "job-123"}
-    assert exc_info.value.events[1].type == "capability.failed"
-    assert exc_info.value.events[1].data["capability_name"] == "second"
-    assert exc_info.value.events[1].data["stage"] == "setup"
+    assert exc_info.value.events[0].type == "coordinator.capability.completed"
+    assert exc_info.value.events[0].data["name"] == "first"
+    assert exc_info.value.events[1].type == "coordinator.capability.failed"
+    assert exc_info.value.events[1].data["name"] == "second"
+    assert exc_info.value.events[1].data["phase"] == "setup"
+
+
+def test_run_capability_setup_rejects_non_canonical_event_types() -> None:
+    """Bundles must not emit legacy or ad-hoc event types.
+
+    Per event-taxonomy.md §3.5, capability sub-semantics belong in data.name /
+    data.details, not in the event type. The framework enforces this so that
+    Pasloe's capability domain routing works uniformly.
+    """
+    cap_module = ModuleType("_cap_legacy_types")
+    cap_module.__name__ = "_cap_legacy_types"
+    cap_module.setup = lambda ctx: CapabilityResult(
+        ok=True,
+        events=[EventSpec(type="capability.git.cloned", data={"job_id": ctx.job_id})],
+    )
+    cap_module.finalize = lambda ctx: CapabilityResult(ok=True)
+
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni.test",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        target_path=Path("/target"),
+        role="worker",
+    )
+
+    with pytest.raises(CapabilityError) as exc_info:
+        run_capability_setup([cap_module], ctx)
+
+    assert exc_info.value.capability_name == "legacy_types"
+    assert "non_canonical_event_type" in exc_info.value.events[-1].data["error"]
+    assert exc_info.value.events[-1].type == "coordinator.capability.failed"
+
+
+def test_run_capability_finalize_rejects_non_canonical_event_types() -> None:
+    cap_module = ModuleType("_cap_legacy_types_fin")
+    cap_module.__name__ = "_cap_legacy_types_fin"
+    cap_module.setup = lambda ctx: CapabilityResult(ok=True)
+    cap_module.finalize = lambda ctx: CapabilityResult(
+        ok=True,
+        events=[EventSpec(type="capability.git.pushed", data={})],
+    )
+
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni.test",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        target_path=Path("/target"),
+        role="worker",
+    )
+
+    with pytest.raises(CapabilityError) as exc_info:
+        run_capability_finalize([cap_module], ctx)
+
+    assert "non_canonical_event_type" in exc_info.value.events[-1].data["error"]
+    assert exc_info.value.events[-1].data["phase"] == "finalize"
 
 
 def test_capability_result_without_error_on_failure() -> None:
