@@ -181,6 +181,23 @@ class TestRunCapabilitySetup:
         else:
             raise AssertionError("Should have raised CapabilityError")
 
+    def test_non_canonical_event_type_is_rejected(self):
+        """Bundles must not emit legacy event types like capability.git.cloned."""
+        cap = _FakeCap(setup_events=[
+            EventSpec(type="capability.git.cloned", data={"job_id": "j1"}),
+        ])
+        ctx = CapabilityContext(
+            job_id="j1", trenni_url="http://x", pod_token="t",
+            bundle_path=Path("/tmp"), target_path=Path("/tmp"), role="worker",
+        )
+        try:
+            run_capability_setup([cap], ctx)
+        except CapabilityError as exc:
+            assert "non_canonical_event_type" in exc.events[-1].data["error"]
+            assert exc.events[-1].type == "coordinator.capability.failed"
+        else:
+            raise AssertionError("Should have raised CapabilityError")
+
 
 class TestRunCapabilityFinalize:
     def test_success_returns_events(self):

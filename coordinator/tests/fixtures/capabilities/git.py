@@ -1,21 +1,20 @@
 """Git capability fixture for contract testing.
 
-This is a minimal example capability used by coordinator tests to verify
-the capability contract works correctly. Real bundles should copy this
-pattern and customize behavior.
+Minimal example capability used by coordinator tests to verify the
+capability contract works correctly. Real bundles should copy this pattern.
 
-Events emitted:
-- capability.git.cloned: target repo cloned
-- capability.git.pushed: target changes pushed
+Per event-taxonomy.md §3.5, all capability events use the canonical
+`coordinator.capability.completed` / `coordinator.capability.failed`
+types, with the capability name and sub-semantics routed through the
+data payload (`name`, `phase`, `details`).
 """
 from __future__ import annotations
 
 import logging
 
-from coordinator.capability import CapabilityContext, CapabilityResult, EventSpec
+from yoitsu_contracts.capability import CapabilityContext, CapabilityResult, EventSpec
 
 logger = logging.getLogger(__name__)
-
 
 
 class GitCapabilityConfig:
@@ -41,12 +40,16 @@ def setup(ctx: CapabilityContext) -> CapabilityResult:
             error="target_repo not provided",
         )
 
-    # In real capability, would call git_clone here
     events.append(EventSpec(
-        type="capability.git.cloned",
+        type="coordinator.capability.completed",
         data={
             "job_id": ctx.job_id,
-            "target_repo": ctx.target_repo,
+            "name": "git",
+            "phase": "setup",
+            "details": {
+                "action": "cloned",
+                "target_repo": ctx.target_repo,
+            },
         },
     ))
 
@@ -63,15 +66,31 @@ def finalize(ctx: CapabilityContext) -> CapabilityResult:
     config = GitCapabilityConfig()
     if ctx.role not in config.push_roles:
         events.append(EventSpec(
-            type="capability.git.push_skipped",
-            data={"job_id": ctx.job_id, "role": ctx.role},
+            type="coordinator.capability.completed",
+            data={
+                "job_id": ctx.job_id,
+                "name": "git",
+                "phase": "finalize",
+                "details": {
+                    "skipped": True,
+                    "reason": f"role {ctx.role!r} not in push_roles",
+                    "role": ctx.role,
+                },
+            },
         ))
         return CapabilityResult(ok=True, events=events)
 
-    # In real capability, would call git_push here
     events.append(EventSpec(
-        type="capability.git.pushed",
-        data={"job_id": ctx.job_id, "target_repo": ctx.target_repo},
+        type="coordinator.capability.completed",
+        data={
+            "job_id": ctx.job_id,
+            "name": "git",
+            "phase": "finalize",
+            "details": {
+                "action": "pushed",
+                "target_repo": ctx.target_repo,
+            },
+        },
     ))
 
     return CapabilityResult(ok=True, events=events)

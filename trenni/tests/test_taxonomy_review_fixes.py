@@ -74,8 +74,8 @@ class TestSpawnAfterDependency:
     def _read_state(self) -> str:
         return (_ROOT / "trenni" / "src" / "trenni" / "state.py").read_text()
 
-    def _read_task_manager(self) -> str:
-        return (_ROOT / "trenni" / "src" / "trenni" / "task_manager.py").read_text()
+    def _read_orchestrator(self) -> str:
+        return (_ROOT / "trenni" / "src" / "trenni" / "orchestrator.py").read_text()
 
     def test_job_state_has_after_field(self):
         src = self._read_state()
@@ -83,14 +83,14 @@ class TestSpawnAfterDependency:
             "JobState should have an 'after' field for dependency tracking"
 
     def test_handle_job_requested_stores_after(self):
-        src = self._read_task_manager()
+        src = self._read_orchestrator()
         assert "_handle_job_requested" in src, \
-            "task_manager should have _handle_job_requested method"
+            "orchestrator should have _handle_job_requested method"
 
     def test_launch_ready_jobs_respects_dependencies(self):
-        src = self._read_task_manager()
+        src = self._read_orchestrator()
         assert "after" in src.lower() or "depend" in src.lower(), \
-            "task_manager should consider 'after' dependencies when launching jobs"
+            "orchestrator should consider 'after' dependencies when launching jobs"
 
 
 # ===========================================================================
@@ -99,13 +99,13 @@ class TestSpawnAfterDependency:
 
 class TestExitCodeType:
 
-    def _read_task_manager(self) -> str:
-        return (_ROOT / "trenni" / "src" / "trenni" / "task_manager.py").read_text()
+    def _read_orchestrator(self) -> str:
+        return (_ROOT / "trenni" / "src" / "trenni" / "orchestrator.py").read_text()
 
     def test_exit_code_not_stringified(self):
-        src = self._read_task_manager()
+        src = self._read_orchestrator()
         assert 'str(exit_code)' not in src, \
-            "task_manager should not stringify exit_code for supervisor.job.crashed"
+            "orchestrator should not stringify exit_code for supervisor.job.crashed"
 
 
 # ===========================================================================
@@ -136,12 +136,12 @@ class TestStageValuesConsistency:
 class TestQueuedNotDoubleEmitted:
     """supervisor.job.queued must not be emitted twice for sibling jobs."""
 
-    def _read_task_manager(self) -> str:
-        return (_ROOT / "trenni" / "src" / "trenni" / "task_manager.py").read_text()
+    def _read_orchestrator(self) -> str:
+        return (_ROOT / "trenni" / "src" / "trenni" / "orchestrator.py").read_text()
 
     def test_handle_job_requested_marks_queued_seen(self):
         """After emitting queued, _seen_events should be updated to prevent double-emit."""
-        src = self._read_task_manager()
+        src = self._read_orchestrator()
         # After emitting supervisor.job.queued in _handle_job_requested,
         # the code should update _seen_events to prevent _launch_job from re-emitting
         assert "_seen_events.add(\"supervisor.job.queued\")" in src, \
@@ -151,11 +151,11 @@ class TestQueuedNotDoubleEmitted:
 class TestDequeuedRequeue:
     """Unmet dependencies should emit dequeued(reason='requeue')."""
 
-    def _read_task_manager(self) -> str:
-        return (_ROOT / "trenni" / "src" / "trenni" / "task_manager.py").read_text()
+    def _read_orchestrator(self) -> str:
+        return (_ROOT / "trenni" / "src" / "trenni" / "orchestrator.py").read_text()
 
     def test_launch_ready_jobs_emits_requeue_on_unmet_deps(self):
         """When deps are not met, launch_ready_jobs should emit dequeued(requeue)."""
-        src = self._read_task_manager()
+        src = self._read_orchestrator()
         assert '"requeue"' in src, \
-            "task_manager should emit dequeued with reason='requeue'"
+            "orchestrator should emit dequeued with reason='requeue'"

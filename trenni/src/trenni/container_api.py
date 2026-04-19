@@ -3,8 +3,8 @@
 Called by Coordinator containers to dynamically start/stop/inspect other
 containers (Agent, Sidecar) within their Pod.
 
-Layering: the API depends only on ControlPlane. All routing to TaskManager
-(policy) and JobManager (runtime) happens inside ControlPlane — the HTTP
+Layering: the API depends only on ControlPlane. All routing to Orchestrator
+(policy) and Supervisor (runtime) happens inside ControlPlane — the HTTP
 surface never reaches into lower layers directly.
 
 Authn: each pod is issued a random bearer token at create time. Coordinator

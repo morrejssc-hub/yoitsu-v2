@@ -143,21 +143,32 @@ class TestAnalyzerEventPayload:
 # ===========================================================================
 
 class TestCapabilityEventNaming:
-    """Capability events emitted by coordinator must use coordinator.capability.*."""
+    """Capability events must use coordinator.capability.* — canonical types live in contracts."""
 
-    def _read_capability_module(self) -> str:
-        cap_path = Path(__file__).resolve().parents[1] / "src" / "coordinator" / "capability.py"
-        return cap_path.read_text()
+    _ROOT = Path(__file__).resolve().parents[2]
+
+    def _read_contracts_capability(self) -> str:
+        # The authoritative source for capability event types
+        return (self._ROOT / "contracts" / "src" / "yoitsu_contracts" / "capability.py").read_text()
+
+    def _read_coordinator_capability(self) -> str:
+        return (self._ROOT / "coordinator" / "src" / "coordinator" / "capability.py").read_text()
 
     def test_no_legacy_capability_failed(self):
-        src = self._read_capability_module()
+        src = self._read_contracts_capability()
         # Should NOT use bare "capability.failed" as event type string
-        # (it should use "coordinator.capability.failed")
         assert '"capability.failed"' not in src, \
-            "capability.py still uses 'capability.failed'; should use 'coordinator.capability.failed'"
-        assert "'capability.failed'" not in src, \
-            "capability.py still uses 'capability.failed'; should use 'coordinator.capability.failed'"
+            "contracts/capability.py still uses 'capability.failed'"
+        assert "'capability.failed'" not in src
 
-    def test_uses_coordinator_capability_failed(self):
-        src = self._read_capability_module()
+    def test_contracts_uses_coordinator_capability_failed(self):
+        src = self._read_contracts_capability()
         assert "coordinator.capability.failed" in src
+
+    def test_coordinator_capability_is_reexport(self):
+        """coordinator/capability.py should be a thin re-export from contracts."""
+        src = self._read_coordinator_capability()
+        assert "from yoitsu_contracts.capability import" in src
+        # Should NOT duplicate dataclass definitions
+        assert "@dataclass" not in src, \
+            "coordinator/capability.py should not define dataclasses; re-export from contracts"

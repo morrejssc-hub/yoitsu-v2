@@ -10,7 +10,7 @@ from types import ModuleType
 
 import pytest
 
-from coordinator.capability import (
+from yoitsu_contracts.capability import (
     CapabilityContext,
     CapabilityResult,
     EventSpec,
@@ -76,7 +76,7 @@ def test_git_setup_returns_error_without_target_repo() -> None:
 
 
 def test_git_setup_emits_cloned_event() -> None:
-    """setup should emit capability.git.cloned on success."""
+    """setup should emit coordinator.capability.completed with name=git, phase=setup."""
     git = _load_git_fixture()
     ctx = CapabilityContext(
         job_id="job-123",
@@ -91,7 +91,11 @@ def test_git_setup_emits_cloned_event() -> None:
     result = git.setup(ctx)
     assert result.ok is True
     assert len(result.events) == 1
-    assert result.events[0].type == "capability.git.cloned"
+    evt = result.events[0]
+    assert evt.type == "coordinator.capability.completed"
+    assert evt.data["name"] == "git"
+    assert evt.data["phase"] == "setup"
+    assert evt.data["details"]["action"] == "cloned"
 
 
 def test_git_finalize_pushes_for_worker_role() -> None:
@@ -110,7 +114,11 @@ def test_git_finalize_pushes_for_worker_role() -> None:
     result = git.finalize(ctx)
     assert result.ok is True
     assert len(result.events) == 1
-    assert result.events[0].type == "capability.git.pushed"
+    evt = result.events[0]
+    assert evt.type == "coordinator.capability.completed"
+    assert evt.data["name"] == "git"
+    assert evt.data["phase"] == "finalize"
+    assert evt.data["details"]["action"] == "pushed"
 
 
 def test_git_finalize_pushes_for_architect_role() -> None:
@@ -128,7 +136,9 @@ def test_git_finalize_pushes_for_architect_role() -> None:
 
     result = git.finalize(ctx)
     assert result.ok is True
-    assert result.events[0].type == "capability.git.pushed"
+    evt = result.events[0]
+    assert evt.type == "coordinator.capability.completed"
+    assert evt.data["details"]["action"] == "pushed"
 
 
 def test_git_finalize_skips_push_for_reviewer_role() -> None:
@@ -147,7 +157,13 @@ def test_git_finalize_skips_push_for_reviewer_role() -> None:
     result = git.finalize(ctx)
     assert result.ok is True
     assert len(result.events) == 1
-    assert result.events[0].type == "capability.git.push_skipped"
+    evt = result.events[0]
+    # push_skipped is expressed via details.skipped, not a separate event type
+    assert evt.type == "coordinator.capability.completed"
+    assert evt.data["name"] == "git"
+    assert evt.data["phase"] == "finalize"
+    assert evt.data["details"]["skipped"] is True
+    assert "role" in evt.data["details"]["reason"]
 
 
 def test_git_finalize_no_target_path() -> None:
@@ -194,7 +210,8 @@ def test_run_capability_setup_with_git_fixture() -> None:
 
     events = run_capability_setup([git], ctx)
     assert len(events) == 1
-    assert events[0].type == "capability.git.cloned"
+    assert events[0].type == "coordinator.capability.completed"
+    assert events[0].data["details"]["action"] == "cloned"
 
 
 def test_run_capability_finalize_with_git_fixture() -> None:
@@ -212,4 +229,5 @@ def test_run_capability_finalize_with_git_fixture() -> None:
 
     events = run_capability_finalize([git], ctx)
     assert len(events) == 1
-    assert events[0].type == "capability.git.pushed"
+    assert events[0].type == "coordinator.capability.completed"
+    assert events[0].data["details"]["action"] == "pushed"

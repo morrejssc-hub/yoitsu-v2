@@ -102,6 +102,27 @@ class CapabilityError(RuntimeError):
         self.events = events
 
 
+_CANONICAL_CAPABILITY_TYPES = frozenset({
+    "coordinator.capability.completed",
+    "coordinator.capability.failed",
+})
+
+
+def _validate_capability_events(
+    capability_name: str,
+    phase: str,
+    events: list[EventSpec],
+) -> None:
+    """Reject EventSpecs whose type is not canonical (see event-taxonomy.md §3.5)."""
+    bad = [e.type for e in events if e.type not in _CANONICAL_CAPABILITY_TYPES]
+    if bad:
+        raise ValueError(
+            f"Capability {capability_name!r} ({phase}) emitted non-canonical "
+            f"event type(s) {bad!r}; allowed: {sorted(_CANONICAL_CAPABILITY_TYPES)}. "
+            "Use data.name / data.details to encode sub-semantics."
+        )
+
+
 @runtime_checkable
 class CapabilityProtocol(Protocol):
     """Protocol that a bundle capability module must satisfy."""
@@ -183,6 +204,22 @@ def run_capability_setup(
             )
             continue
 
+        try:
+            _validate_capability_events(name, "setup", result.events)
+        except ValueError as exc:
+            logger.error(str(exc))
+            error_event = EventSpec(
+                type="coordinator.capability.failed",
+                data={
+                    "job_id": ctx.job_id,
+                    "name": name,
+                    "phase": "setup",
+                    "error": f"non_canonical_event_type: {exc}",
+                },
+            )
+            all_events.append(error_event)
+            raise CapabilityError(name, str(exc), all_events) from exc
+
         all_events.extend(result.events)
 
         if not result.ok:
@@ -240,6 +277,22 @@ def run_capability_finalize(
                 "assuming success (legacy contract)"
             )
             continue
+
+        try:
+            _validate_capability_events(name, "finalize", result.events)
+        except ValueError as exc:
+            logger.error(str(exc))
+            error_event = EventSpec(
+                type="coordinator.capability.failed",
+                data={
+                    "job_id": ctx.job_id,
+                    "name": name,
+                    "phase": "finalize",
+                    "error": f"non_canonical_event_type: {exc}",
+                },
+            )
+            all_events.append(error_event)
+            raise CapabilityError(name, str(exc), all_events) from exc
 
         all_events.extend(result.events)
 

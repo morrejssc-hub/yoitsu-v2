@@ -25,6 +25,7 @@ class ToolDetail(EventDetailBase):
     tool_name: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     tool_call_id: Mapped[str | None] = mapped_column(String, nullable=True)
     state: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    kind: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
@@ -37,13 +38,14 @@ class ToolDetail(EventDetailBase):
             tool_name=data.get("tool_name") or None,
             tool_call_id=data.get("call_id") or data.get("tool_call_id") or None,
             state=state,
+            kind=data.get("kind") or None,
             success=data.get("success"),
             duration_ms=data.get("duration_ms"),
         )
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"state": self.state}
-        for key in ("job_id", "tool_name", "tool_call_id", "success", "duration_ms"):
+        for key in ("job_id", "tool_name", "tool_call_id", "kind", "success", "duration_ms"):
             v = getattr(self, key)
             if v is not None:
                 payload[key] = v

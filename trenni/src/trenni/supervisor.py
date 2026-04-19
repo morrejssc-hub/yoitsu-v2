@@ -1,7 +1,7 @@
 """Job lifecycle management: pod create + coordinator boot + watcher.
 
 Backend: Podman CLI via subprocess. Owns pod-scoped credentials and the
-mapping pod_id → coordinator container, so the TaskManager only sees
+mapping pod_id → coordinator container, so the Orchestrator only sees
 the high-level launch_job / destroy_job interface.
 """
 
@@ -32,7 +32,7 @@ def _run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
     return result
 
 
-class JobManager:
+class Supervisor:
     def __init__(
         self,
         *,
@@ -54,7 +54,7 @@ class JobManager:
         self._coordinator_containers: dict[str, str] = {}
 
     # ------------------------------------------------------------------
-    # High-level: TaskManager calls these.
+    # High-level: Orchestrator calls these.
     # ------------------------------------------------------------------
 
     def launch_job(
@@ -65,7 +65,7 @@ class JobManager:
     ) -> str:
         """Create the pod, start its Coordinator, and begin watching for exit.
 
-        Raises on any setup failure. Caller (TaskManager) is responsible for
+        Raises on any setup failure. Caller (Orchestrator) is responsible for
         emitting the supervisor.job.launched / supervisor.job.failed events.
         """
         pod_id = self._pod_id_for_job(job.job_id)

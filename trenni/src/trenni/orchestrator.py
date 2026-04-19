@@ -12,7 +12,7 @@ import uuid
 
 from loguru import logger
 
-from trenni.job_manager import JobManager
+from trenni.supervisor import Supervisor
 from trenni.settings import TrenniSettings
 from trenni.state import (
     JobState,
@@ -25,10 +25,10 @@ from trenni.state import (
 )
 
 
-class TaskManager:
-    def __init__(self, settings: TrenniSettings, job_manager: JobManager) -> None:
+class Orchestrator:
+    def __init__(self, settings: TrenniSettings, supervisor: Supervisor) -> None:
         self._settings = settings
-        self._jobs = job_manager
+        self._jobs = supervisor
         self.state = TrenniState()
         # task IDs for which orchestrator.task.created has been emitted
         self._emitted_task_events: set[str] = set()
@@ -243,7 +243,7 @@ class TaskManager:
             logger.info(f"Task {task_id[:8]} → {event_type}")
 
     # ------------------------------------------------------------------
-    # Pod exit callback — JobManager background thread calls this
+    # Pod exit callback — Supervisor background thread calls this
     # ------------------------------------------------------------------
 
     def _on_pod_exit(self, pod_id: str, job_id: str, exit_code: int) -> None:
@@ -579,7 +579,7 @@ class TaskManager:
     # ------------------------------------------------------------------
     # Container primitives — ControlPlane forwards Coordinator requests here.
     # Enforces per-task/bundle policy (e.g. allowed_images) before touching
-    # the JobManager runtime.
+    # the Supervisor runtime.
     # ------------------------------------------------------------------
 
     def resolve_pod_by_token(self, token: str) -> str | None:
