@@ -47,6 +47,10 @@ class Orchestrator:
         self._stall_recovered: set[str] = set()
         # Monotonically increasing count of events processed (live + replay)
         self._events_seen: int = 0
+        # job_id → spec dict for jobs waiting on condition/after dependencies.
+        # Each value: {"role", "sub_goal", "after", "condition", "task_id", "goal",
+        #              "bundle_url", "target_repo"}
+        self._pending_job_specs: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # Emission interface — ControlPlane drains this after each call
@@ -275,6 +279,7 @@ class Orchestrator:
             "pod_exit_times": {
                 k: list(v) for k, v in self._pod_exit_times.items()
             },
+            "pending_job_specs": dict(self._pending_job_specs),
             "events_seen": self._events_seen,
         }
 
@@ -298,6 +303,7 @@ class Orchestrator:
         self._pod_exit_times = {
             k: tuple(v) for k, v in (data.get("pod_exit_times") or {}).items()
         }
+        self._pending_job_specs = dict(data.get("pending_job_specs") or {})
         self._stall_recovered = set()
         self._events_seen = int(data.get("events_seen") or 0)
 
@@ -399,6 +405,17 @@ class Orchestrator:
             data: dict = event.get("data") or {}
             self._check_observation_threshold(data)
 
+        # On terminal job events, check whether any waiting specs can be released
+        if event_type in (
+            "coordinator.job.completed",
+            "coordinator.job.failed",
+            "agent.job.completed",
+            "agent.job.failed",
+            "supervisor.job.failed",
+        ):
+            job_id = (event.get("data") or {}).get("job_id", "")
+            self._check_waiting_specs(job_id or None)
+
     def _handle_trigger(self, event: dict) -> None:
         """Create Task + root Job for a trigger event (idempotent)."""
         data, event_id = self._event_payload(event)
@@ -440,11 +457,28 @@ class Orchestrator:
         logger.info(f"Created Job {job_id[:8]} for Task {task_id[:8]} role={role!r}")
 
     def _handle_job_requested(self, event: dict) -> None:
-        """Create sibling Jobs under the same parent task (agent.job.requested)."""
+        """Create sibling Jobs under the same parent task (agent.job.requested).
+
+        Supports the new jobs-list format and backward-compatible single-job
+        format (role/sub_goal at the top level without a 'jobs' key).
+        """
         data, event_id = self._event_payload(event)
         parent_job_id = data.get("job_id", "")
         parent_job = self.state.jobs.get(parent_job_id)
-        job_specs = data.get("jobs") or []
+
+        # ── Parse jobs list with backward compatibility ──
+        raw_jobs = data.get("jobs")
+        if raw_jobs is None:
+            # Legacy single-job format: {role, sub_goal, ...} without 'jobs' key
+            if "role" in data:
+                raw_jobs = [{
+                    "role": data["role"],
+                    "sub_goal": data.get("sub_goal", ""),
+                    "after": data.get("after", []),
+                    "condition": data.get("condition", "immediate"),
+                }]
+            else:
+                raw_jobs = []
 
         if not parent_job:
             logger.warning(f"Parent job {parent_job_id[:8]} not found for job.requested")
@@ -459,17 +493,18 @@ class Orchestrator:
         # task with the same role layout produces distinct job ids (no silent collision).
         batch_ids_by_role: dict[str, list[str]] = {}
         batch_job_ids: list[str] = []
-        for index, job_spec in enumerate(job_specs):
+        for index, job_spec in enumerate(raw_jobs):
             role = job_spec.get("role", "worker")
             job_id = self._stable_id("job", "sibling", task_id, event_id, role, str(index))
             batch_job_ids.append(job_id)
             batch_ids_by_role.setdefault(role, []).append(job_id)
 
-        # Second pass: create jobs with resolved after dependencies
-        for index, job_spec in enumerate(job_specs):
+        # Second pass: create or defer jobs
+        for index, job_spec in enumerate(raw_jobs):
             role = job_spec.get("role", "worker")
             sub_goal = job_spec.get("sub_goal", "")
             goal = sub_goal or parent_job.goal
+            condition = job_spec.get("condition", "immediate")
             job_id = self._stable_id("job", "sibling", task_id, event_id, role, str(index))
 
             # Resolve 'after' references: roles → job_ids within this batch
@@ -487,30 +522,66 @@ class Orchestrator:
                         f"Job {job_id[:8]}: 'after' reference {ref!r} not found in batch"
                     )
 
-            existing = self.state.jobs.get(job_id)
-            add_job_to_state(
-                self.state,
-                job_id=job_id,
-                task_id=task_id,
-                role=role,
-                bundle_url=bundle_url,
-                target_repo=target_repo,
-                goal=goal,
-                after=resolved_after,
-            )
-            if existing is None:
-                # Only emit queued for genuinely new jobs; skip on idempotent replay.
-                self._emit("supervisor.job.queued", {
-                    "job_id": job_id,
-                    "task_id": task_id,
+            # condition=immediate with no after → queue directly
+            if condition == "immediate" and not resolved_after:
+                existing = self.state.jobs.get(job_id)
+                add_job_to_state(
+                    self.state,
+                    job_id=job_id,
+                    task_id=task_id,
+                    role=role,
+                    bundle_url=bundle_url,
+                    target_repo=target_repo,
+                    goal=goal,
+                    after=resolved_after,
+                    condition=condition,
+                )
+                if existing is None:
+                    self._emit("supervisor.job.queued", {
+                        "job_id": job_id,
+                        "task_id": task_id,
+                        "role": role,
+                        "queued_at": self.state.jobs[job_id]._queued_at,
+                    })
+                    self.state.jobs[job_id]._seen_events.add("supervisor.job.queued")
+                logger.info(
+                    f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
+                    f"from {parent_job_id[:8]} after={resolved_after} condition={condition}"
+                )
+            else:
+                # Store in pending waiting set; job will be created when condition is met
+                self._pending_job_specs[job_id] = {
                     "role": role,
-                    "queued_at": self.state.jobs[job_id]._queued_at,
-                })
-                self.state.jobs[job_id]._seen_events.add("supervisor.job.queued")
-            logger.info(
-                f"Spawned sibling Job {job_id[:8]} task={task_id[:8]} role={role!r} "
-                f"from {parent_job_id[:8]} after={resolved_after}"
-            )
+                    "sub_goal": sub_goal,
+                    "after": resolved_after,
+                    "condition": condition,
+                    "task_id": task_id,
+                    "goal": goal,
+                    "bundle_url": bundle_url,
+                    "target_repo": target_repo,
+                }
+                # Create the JobState in "waiting" status so the task sees it
+                existing = self.state.jobs.get(job_id)
+                if existing is None:
+                    job = add_job_to_state(
+                        self.state,
+                        job_id=job_id,
+                        task_id=task_id,
+                        role=role,
+                        bundle_url=bundle_url,
+                        target_repo=target_repo,
+                        goal=goal,
+                        after=resolved_after,
+                        condition=condition,
+                    )
+                    job.status = "waiting"
+                logger.info(
+                    f"Deferred Job {job_id[:8]} task={task_id[:8]} role={role!r} "
+                    f"from {parent_job_id[:8]} after={resolved_after} condition={condition}"
+                )
+                # P1-A: immediately check if deps are already satisfied (replay or
+                # planner spawns after workers already finished/failed).
+                self._check_waiting_specs(None)
 
     def _handle_task_requested(self, event: dict) -> None:
         """Create new Tasks with root Jobs (agent.task.requested)."""
@@ -564,6 +635,126 @@ class Orchestrator:
                 f"Spawned Task {task_id[:8]} Job {job_id[:8]} role={role!r} "
                 f"from {parent_job_id[:8]}"
             )
+
+    # ------------------------------------------------------------------
+    # Pending job specs — release when after-deps satisfy condition
+    # ------------------------------------------------------------------
+
+    def _check_waiting_specs(self, completed_job_id: str | None = None) -> None:
+        """Scan waiting job specs and release those whose after-deps now satisfy
+        their condition. Called after every terminal job event.
+
+        If *completed_job_id* is None, performs a full scan of all waiting specs
+        (used for initial check when a spec is first stored)."""
+        released: list[str] = []
+        rejected: list[str] = []
+
+        for job_id, spec in list(self._pending_job_specs.items()):
+            if job_id in released or job_id in rejected:
+                continue
+            condition: str = spec["condition"]
+            after_ids: list[str] = spec["after"]
+
+            if not after_ids:
+                # No dependencies — should have been queued immediately,
+                # but guard against edge cases.
+                released.append(job_id)
+                continue
+
+            dep_statuses: list[str] = []
+            all_exist = True
+            for dep_id in after_ids:
+                dep = self.state.jobs.get(dep_id)
+                if dep is None:
+                    all_exist = False
+                    break
+                dep_statuses.append(dep.status)
+
+            if not all_exist:
+                continue
+
+            # All deps are in state — evaluate condition
+            if condition == "immediate":
+                # Immediate means release as soon as deps are terminal
+                if all(s in ("completed", "failed", "rejected") for s in dep_statuses):
+                    released.append(job_id)
+            elif condition == "all_completed":
+                if all(s == "completed" for s in dep_statuses):
+                    released.append(job_id)
+                elif any(s == "failed" for s in dep_statuses):
+                    # Impossible: a failed dep means all_completed can never be true
+                    rejected.append(job_id)
+            elif condition == "all_terminal":
+                if all(s in ("completed", "failed", "rejected") for s in dep_statuses):
+                    released.append(job_id)
+            elif condition == "any_failed":
+                if any(s == "failed" for s in dep_statuses):
+                    released.append(job_id)
+                elif all(s == "completed" for s in dep_statuses):
+                    # Impossible: all deps completed with no failures
+                    rejected.append(job_id)
+
+        for job_id in released:
+            self._release_pending_spec(job_id)
+        for job_id in rejected:
+            self._reject_pending_spec(job_id)
+
+    def _release_pending_spec(self, job_id: str) -> None:
+        """Move a waiting job spec into the JobManager queue."""
+        spec = self._pending_job_specs.pop(job_id, None)
+        if spec is None:
+            return
+
+        job = self.state.jobs.get(job_id)
+        if job is None:
+            # Should not happen — we create the JobState when deferring
+            logger.warning(f"Pending spec {job_id[:8]} has no JobState; skipping")
+            return
+
+        # Transition from waiting → pending and emit queued.
+        # Clear job.after: the condition has already been evaluated at release
+        # time, so _dependencies_met in launch_ready_jobs must not re-block it
+        # (fixes P1-B: any_failed jobs would otherwise wait for ALL deps).
+        job.after = []
+        # P2: reset _queued_at so wait_ms reflects only time in the ready queue,
+        # not the entire waiting-for-dependencies period.
+        job._queued_at = time.time()
+        job.status = "pending"
+        self._emit("supervisor.job.queued", {
+            "job_id": job_id,
+            "task_id": spec["task_id"],
+            "role": spec["role"],
+            "queued_at": job._queued_at,
+        })
+        if not self._suppress_emit:
+            job._seen_events.add("supervisor.job.queued")
+        logger.info(
+            f"Released waiting Job {job_id[:8]} role={spec['role']!r} "
+            f"condition={spec['condition']} after={spec['after']}"
+        )
+
+    def _reject_pending_spec(self, job_id: str) -> None:
+        """Reject a waiting spec whose condition can never be satisfied.
+
+        Sets job status to 'rejected' and removes from pending set."""
+        spec = self._pending_job_specs.pop(job_id, None)
+        if spec is None:
+            return
+
+        job = self.state.jobs.get(job_id)
+        if job is not None:
+            job.status = "rejected"
+        logger.info(
+            f"Rejected waiting Job {job_id[:8]} role={spec['role']!r} "
+            f"condition={spec['condition']} — impossible to satisfy "
+            f"after={spec['after']} dep_statuses={[
+                self.state.jobs.get(d).status if self.state.jobs.get(d) else 'missing'
+                for d in spec['after']
+            ]}"
+        )
+        # Treat rejection as terminal: downstream all_terminal joins and task
+        # completion checks must observe this job is now resolved.
+        self._check_waiting_specs(completed_job_id=job_id)
 
     def _get_observation_thresholds(self, bundle_url: str) -> tuple[int, int]:
         if bundle_url in self._bundle_observation_config:

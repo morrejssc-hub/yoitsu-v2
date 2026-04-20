@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 # ---------------------------------------------------------------------------
@@ -237,19 +237,41 @@ class SupervisorJobCrashedData(BaseModel):
 
 # --- Agent spawn payloads (split into two types) ---
 
-class JobRequest(BaseModel):
+class JobDescriptor(BaseModel):
     role: str
     sub_goal: str = ""
     after: list[str] = []
+    condition: Literal["immediate", "all_completed", "all_terminal", "any_failed"] = "immediate"
 
     model_config = {"extra": "allow"}
+
+
+# Backward-compat alias: old code that imports JobRequest still works
+JobRequest = JobDescriptor
 
 
 class AgentJobRequestedData(BaseModel):
     job_id: str
-    jobs: list[JobRequest]
+    jobs: list[JobDescriptor]
 
     model_config = {"extra": "allow"}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap_legacy_single_job(cls, data: Any) -> Any:
+        """If the incoming dict has no 'jobs' key but has 'role', wrap it
+        into a single-element jobs list for backward compatibility."""
+        if isinstance(data, dict) and "jobs" not in data and "role" in data:
+            return {
+                "job_id": data["job_id"],
+                "jobs": [{
+                    "role": data["role"],
+                    "sub_goal": data.get("sub_goal", ""),
+                    "after": data.get("after", []),
+                    "condition": data.get("condition", "immediate"),
+                }],
+            }
+        return data
 
 
 class TaskRequest(BaseModel):
