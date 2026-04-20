@@ -27,17 +27,17 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 - [x] Keep existing `git.pushed` event (updated for job branch)
 
 ### Step 3: Add create_pull_request() and enable_pr_auto_merge() to git_ops.py
-**Status:** 🟡 In Progress
+**Status:** ✅ Complete
 
-- [ ] Implement `create_pull_request()` using httpx + GitHub REST API
-- [ ] Implement `enable_pr_auto_merge()` using GitHub GraphQL
-- [ ] Add proper URL parsing for owner/repo extraction
-- [ ] Handle both HTTPS and SSH remote URL formats
-- [ ] Return PR `node_id` from `create_pull_request()` so auto-merge can use it
-- [ ] Fail clearly when GitHub GraphQL returns an `errors` payload
+- [x] Implement `create_pull_request()` using httpx + GitHub REST API
+- [x] Implement `enable_pr_auto_merge()` using GitHub GraphQL
+- [x] Add proper URL parsing for owner/repo extraction
+- [x] Handle both HTTPS and SSH remote URL formats
+- [x] Return PR `node_id` from `create_pull_request()` so auto-merge can use it
+- [x] Fail clearly when GitHub GraphQL returns an `errors` payload
 
 ### Step 4: Update coordinator main.py published_refs
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
 
 - [ ] Include PR URL in `published_refs` when available
 - [ ] Ensure `git.pr_opened` event data flows to job completion
@@ -59,3 +59,4 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 | 2026-04-20 14:36 | Review R001 | plan Step 1: APPROVE |
 | 2026-04-20 14:42 | Review R001 | plan Step 2: APPROVE |
 | 2026-04-20 14:47 | Review R001 | plan Step 3: UNKNOWN |
+| 2026-04-20 14:49 | Review R001 | plan Step 3: APPROVE |

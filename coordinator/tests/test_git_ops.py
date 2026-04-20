@@ -90,9 +90,26 @@ def test_enable_pr_auto_merge_posts_graphql_mutation(monkeypatch: pytest.MonkeyP
     client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.github.com")
     monkeypatch.setattr(httpx, "Client", lambda *args, **kwargs: client)
 
-    result = git_ops.enable_pr_auto_merge("PR_kwDOAAABCD")
+    result = git_ops.enable_pr_auto_merge("PR_kwDOAAABCD", merge_method="squash")
 
     assert captured["path"] == "/graphql"
     assert captured["auth"] == "Bearer secret-token"
     assert '"pullRequestId":"PR_kwDOAAABCD"' in captured["body"]
+    assert '"mergeMethod":"SQUASH"' in captured["body"]
     assert result["pullRequest"]["autoMergeRequest"]["mergeMethod"] == "SQUASH"
+
+
+
+def test_enable_pr_auto_merge_raises_on_graphql_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"errors": [{"message": "auto-merge disabled"}]},
+        )
+
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-token")
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.github.com")
+    monkeypatch.setattr(httpx, "Client", lambda *args, **kwargs: client)
+
+    with pytest.raises(RuntimeError, match="GraphQL auto-merge failed|GitHub auto-merge failed"):
+        git_ops.enable_pr_auto_merge("PR_kwDOAAABCD")
