@@ -1,0 +1,24 @@
+[Unit]
+Description=Yoitsu v2 Ingress (GitHub Webhook Receiver)
+After=yoitsu-v2-pasloe.service network-online.target
+Requires=yoitsu-v2-pasloe.service
+Wants=network-online.target
+
+[Container]
+ContainerName=yoitsu-v2-ingress
+Image=localhost/yoitsu-v2-ingress:dev
+Pull=never
+
+# Keep ingress outside the yoitsu-v2 pod and publish its webhook port directly.
+# Cloudflare Tunnel terminates TLS upstream and forwards plain HTTP to this listener.
+PublishPort=8090:8090
+Environment=PORT=8090
+EnvironmentFile=%h/.config/containers/systemd/yoitsu-v2/ingress.env
+LogDriver=journald
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
