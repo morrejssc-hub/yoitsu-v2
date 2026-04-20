@@ -148,6 +148,7 @@ class TaskCreatedData(BaseModel):
     goal: str
     bundle: str = ""
     trigger: str = ""
+    default_exit_role: str = "evaluator"
 
     model_config = {"extra": "allow"}
 
@@ -337,6 +338,24 @@ class TrenniCheckpointWrittenData(BaseModel):
 class TrenniCheckpointFailedData(BaseModel):
     reason: str = ""
     retry_at: float = 0.0
+
+    model_config = {"extra": "allow"}
+
+
+class TaskCompletedData(BaseModel):
+    task_id: str
+    goal: str = ""
+    bundle: str = ""
+    exit_job_id: str | None = None
+
+    model_config = {"extra": "allow"}
+
+
+class TaskFailedData(BaseModel):
+    task_id: str
+    goal: str = ""
+    bundle: str = ""
+    exit_job_id: str | None = None
 
     model_config = {"extra": "allow"}
 

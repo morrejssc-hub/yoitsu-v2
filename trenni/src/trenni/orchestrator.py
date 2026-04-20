@@ -20,6 +20,7 @@ from trenni.state import (
     TaskState,
     TrenniState,
     _ANALYZER_DIAGNOSTICS,
+    _check_task_exit_role,
     add_job_to_state,
     apply,
     synthesize_job_terminal,
@@ -112,6 +113,9 @@ class Orchestrator:
         """Launch all pending jobs whose dependencies are met. Emits queued/dequeued/launched."""
         for job in list(self.state.jobs.values()):
             if job.status != "pending":
+                continue
+            task = self.state.tasks.get(job.task_id)
+            if task and task.status in ("completed", "failed"):
                 continue
             if not self._dependencies_met(job):
                 # Emit dequeued(requeue) every tick so operators can observe stuck jobs.
@@ -228,6 +232,7 @@ class Orchestrator:
                 "goal": task.goal,
                 "bundle": task.bundle_url,
                 "trigger": "recovery",
+                "default_exit_role": task.default_exit_role,
             })
             self._emitted_task_events.add(task_id)
             logger.info(f"Recovered missing task.created for task {task_id[:8]}")
@@ -243,11 +248,14 @@ class Orchestrator:
                 continue
             if task_id in self._emitted_task_terminals:
                 continue
+            # Find the exit job that determined the terminal state
+            exit_job_id = self._find_exit_job_id(task)
             event_type = f"orchestrator.task.{task.status}"
             self._emit(event_type, {
                 "task_id": task_id,
                 "goal": task.goal,
                 "bundle": task.bundle_url,
+                "exit_job_id": exit_job_id,
             })
             self._emitted_task_terminals.add(task_id)
             self._stall_recovered.discard(task_id)
@@ -339,7 +347,7 @@ class Orchestrator:
         if task is None:
             return
         elapsed = time.time() - task.last_job_activity_ts
-        default_exit_role = self._get_default_exit_role(task.bundle_url)
+        default_exit_role = task.default_exit_role or None
         if default_exit_role:
             action = "exit_injected"
             self._inject_exit_role_job(task_id, task, default_exit_role)
@@ -356,10 +364,17 @@ class Orchestrator:
             f"Stall recovery: task={task_id[:8]} elapsed={elapsed:.0f}s action={action}"
         )
 
-    def _get_default_exit_role(self, bundle_url: str) -> str | None:
-        """Return the default_exit role name from bundle config, or None."""
-        cfg = self._bundle_observation_config.get(bundle_url) or {}
-        return cfg.get("default_exit_role") or None
+    def _find_exit_job_id(self, task: TaskState) -> str | None:
+        """Return the exit-role job_id that determined the task's terminal state."""
+        exit_role = task.default_exit_role
+        terminal = []
+        for jid in task.jobs:
+            job = self.state.jobs.get(jid)
+            if job is not None and job.role == exit_role and job.status in ("completed", "failed"):
+                terminal.append(job)
+        if not terminal:
+            return None
+        return min(terminal, key=lambda j: j._ts_changed).job_id
 
     def _inject_exit_role_job(self, task_id: str, task: TaskState, role: str) -> None:
         """Add a default_exit role job for a stalled task (pending → launched by next tick)."""
@@ -426,20 +441,26 @@ class Orchestrator:
         target_repo = data.get("target_repo") or bundle_url
         goal = data.get("goal", "")
         role = data.get("role", "worker")
+        default_exit_role = data.get("default_exit_role") or data.get("role", "worker")
 
         if task_id not in self._emitted_task_events:
+            # Ensure task exists (apply() creates it in normal flow;
+            # direct calls / tests may skip apply)
+            if task_id not in self.state.tasks:
+                self.state.tasks[task_id] = TaskState(
+                    task_id=task_id, goal=goal, bundle_url=bundle_url,
+                    default_exit_role=default_exit_role,
+                )
+            task = self.state.tasks[task_id]
             self._emit("orchestrator.task.created", {
                 "task_id": task_id,
                 "goal": goal,
                 "bundle": bundle_url,
                 "trigger": "manual",
+                "default_exit_role": task.default_exit_role,
             })
             if not self._suppress_emit:
                 self._emitted_task_events.add(task_id)
-            if task_id not in self.state.tasks:
-                self.state.tasks[task_id] = TaskState(
-                    task_id=task_id, goal=goal, bundle_url=bundle_url
-                )
 
         if self.state.tasks[task_id].jobs:
             return
@@ -590,6 +611,11 @@ class Orchestrator:
         parent_job = self.state.jobs.get(parent_job_id)
         task_specs = data.get("tasks") or []
 
+        # P2-b: parent_job may be missing (race / replay gap) — degrade gracefully
+        if parent_job is None:
+            logger.warning(f"Parent job {parent_job_id[:8]} not found for task.requested")
+            return
+
         for index, task_spec in enumerate(task_specs):
             goal = task_spec.get("goal", "")
             role = task_spec.get("role", "worker")
@@ -609,17 +635,22 @@ class Orchestrator:
             job_id = self._stable_id("job", "spawn", task_id, role)
 
             if task_id not in self._emitted_task_events:
+                # Spawned tasks use their own entry role as the exit role;
+                # the spawning agent can override via task_spec["exit_role"].
+                default_exit_role = task_spec.get("exit_role") or role
                 self._emit("orchestrator.task.created", {
                     "task_id": task_id,
                     "goal": goal,
                     "bundle": bundle_url,
                     "trigger": f"spawn_from_{parent_job_id[:8]}",
+                    "default_exit_role": default_exit_role,
                 })
                 if not self._suppress_emit:
                     self._emitted_task_events.add(task_id)
                 if task_id not in self.state.tasks:
                     self.state.tasks[task_id] = TaskState(
-                        task_id=task_id, goal=goal, bundle_url=bundle_url
+                        task_id=task_id, goal=goal, bundle_url=bundle_url,
+                        default_exit_role=default_exit_role,
                     )
 
             add_job_to_state(
@@ -837,9 +868,12 @@ class Orchestrator:
             "goal": goal,
             "bundle": bundle_url,
             "trigger": "observation_threshold",
+            # P2-B: review task exits via implementer, not evaluator
+            "default_exit_role": "implementer",
         })
         self.state.tasks[task_id] = TaskState(
-            task_id=task_id, goal=goal, bundle_url=bundle_url
+            task_id=task_id, goal=goal, bundle_url=bundle_url,
+            default_exit_role="implementer",
         )
         add_job_to_state(
             self.state,

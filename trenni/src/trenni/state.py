@@ -38,6 +38,8 @@ class JobState:
     _queued_at: float = 0.0
     # Track which terminal events have arrived (for 3-layer synthesis)
     _seen_events: set[str] = field(default_factory=set, repr=False)
+    # Wall-clock timestamp when the job status was last changed (for exit-role ordering)
+    _ts_changed: float = 0.0
 
 
 @dataclass
@@ -50,6 +52,9 @@ class TaskState:
     observation_count: int = 0
     last_review_spawned_ts: float = 0.0
     last_job_activity_ts: float = 0.0
+    # Bundle-declared exit role (e.g. "evaluator"); task terminal is determined by
+    # this role's job reaching a terminal state, not by all-jobs conjunction (§2.3).
+    default_exit_role: str = "evaluator"
 
 
 @dataclass
@@ -109,6 +114,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     goal=data.get("goal", ""),
                     bundle_url=data.get("bundle_url", ""),
+                    default_exit_role=data.get("default_exit_role") or data.get("role", "worker"),
                 )
 
         case "orchestrator.task.created":
@@ -118,7 +124,13 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     goal=data.get("goal", ""),
                     bundle_url=data.get("bundle", "") or data.get("bundle_url", ""),
+                    default_exit_role=data.get("default_exit_role", "worker"),
                 )
+            # P1-A: always update default_exit_role from event payload even if task already exists
+            if task_id in state.tasks:
+                exit_role = data.get("default_exit_role")
+                if exit_role:
+                    state.tasks[task_id].default_exit_role = exit_role
 
         case "orchestrator.task.completed":
             task_id = data.get("task_id", "")
@@ -169,9 +181,10 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 )
                 job.status = "active"
                 job.pod_id = data.get("pod_id") or None
-                # Update task status to active
+                # P2-A: only set task active if not already in a terminal state
                 if task_id in state.tasks:
-                    state.tasks[task_id].status = "active"
+                    if state.tasks[task_id].status not in ("completed", "failed"):
+                        state.tasks[task_id].status = "active"
 
         case "supervisor.job.failed":
             job_id = data.get("job_id", "")
@@ -295,8 +308,10 @@ def _apply_terminal_synthesis(state: TrenniState, job_id: str) -> None:
     if status != "indeterminate":
         job.status = status
         job.cause = cause
-        # Propagate to task if all jobs for that task are terminal
-        _check_task_completion(state, job.task_id)
+        job._ts_changed = time.time()
+        task = state.tasks.get(job.task_id)
+        if task is not None:
+            _check_task_exit_role(state, job.task_id, task.default_exit_role)
 
 
 def synthesize_job_terminal(seen_events: set[str]) -> tuple[str, str | None]:
@@ -315,27 +330,22 @@ def synthesize_job_terminal(seen_events: set[str]) -> tuple[str, str | None]:
     return "indeterminate", None
 
 
-def _check_task_completion(state: TrenniState, task_id: str) -> None:
-    """Mark a Task completed/failed if all its jobs are in a terminal state."""
+def _check_task_exit_role(state: TrenniState, task_id: str, exit_role: str) -> None:
+    """Mark a Task completed/failed when the exit-role job reaches terminal.
+
+    Per §2.3: task terminal is determined solely by the bundle-declared
+    default_exit role's job, not by all-jobs conjunction.
+    """
     task = state.tasks.get(task_id)
     if task is None or task.status in ("completed", "failed"):
         return
-    if not task.jobs:
+    exit_jobs = [state.jobs[jid] for jid in task.jobs if jid in state.jobs and state.jobs[jid].role == exit_role]
+    terminal_exit = [j for j in exit_jobs if j.status in ("completed", "failed")]
+    if not terminal_exit:
         return
-    terminal_statuses = {
-        state.jobs[jid].status
-        for jid in task.jobs
-        if jid in state.jobs
-    }
-    if not terminal_statuses:
-        return
-    non_terminal = terminal_statuses - {"completed", "failed", "rejected"}
-    if non_terminal:
-        return
-    if "failed" in terminal_statuses:
-        task.status = "failed"
-    else:
-        task.status = "completed"
+    # Take the first exit job that reached terminal (earliest _ts_changed)
+    earliest = min(terminal_exit, key=lambda j: j._ts_changed)
+    task.status = earliest.status
 
 
 def _ensure_task(
