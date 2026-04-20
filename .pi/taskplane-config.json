@@ -1,0 +1,76 @@
+{
+  "configVersion": 1,
+  "taskRunner": {
+    "project": {
+      "name": "yoitsu-v2",
+      "description": "Factorio automation orchestration platform"
+    },
+    "paths": {
+      "tasks": "taskplane-tasks"
+    },
+    "taskAreas": {
+      "taskplane-tasks": {
+        "path": "taskplane-tasks",
+        "prefix": "TP",
+        "context": "taskplane-tasks/CONTEXT.md"
+      }
+    },
+    "testing": {
+      "commands": {
+        "test": "uv run pytest",
+        "test-contracts": "uv run pytest contracts/tests",
+        "test-coordinator": "uv run pytest coordinator/tests",
+        "test-trenni": "uv run pytest trenni/tests"
+      }
+    },
+    "standards": {
+      "docs": ["CLAUDE.md"],
+      "rules": ["Python 3.14, uv workspace, all commands run with `uv run` from repo root"]
+    },
+    "referenceDocs": {
+      "design": "redesign.md",
+      "todo": "TODO.md"
+    },
+    "neverLoad": [],
+    "protectedDocs": [],
+    "worker": {
+      "model": "",
+      "tools": "read,write,edit,bash,grep,find,ls"
+    },
+    "reviewer": {
+      "model": "",
+      "tools": "read,bash,grep,find,ls",
+      "thinking": "on"
+    },
+    "context": {
+      "maxWorkerIterations": 30,
+      "maxReviewCycles": 2
+    }
+  },
+  "orchestrator": {
+    "orchestrator": {
+      "maxLanes": 3,
+      "worktreeLocation": "subdirectory",
+      "worktreePrefix": "yoitsu-taskplane",
+      "spawnMode": "subprocess",
+      "integration": "fast-forward"
+    },
+    "dependencies": {
+      "source": "prompt",
+      "cache": true
+    },
+    "assignment": {
+      "strategy": "affinity-first",
+      "sizeWeights": { "S": 1, "M": 2, "L": 4 }
+    },
+    "merge": {
+      "model": "",
+      "tools": "read,write,edit,bash,grep,find,ls",
+      "verify": []
+    },
+    "failure": {
+      "onTaskFailure": "pause",
+      "stallTimeout": 600
+    }
+  }
+}

@@ -1,0 +1,45 @@
+# TP-005 Status
+
+## Mission
+Cleanup and documentation after branch+PR migration.
+
+## Review Level
+**Level 0 — None** (Blast=1, Novelty=0, Security=0, Reversibility=0 → Score=1, but doc-only changes don't need review)
+
+## Steps
+
+### Step 1: Remove default branch="main" fallback from git_push
+**Status:** ⬜ Not Started
+
+- [ ] Change `branch: str = "main"` to `branch: str` (required parameter)
+- [ ] Verify all call sites pass explicit branch argument
+
+### Step 2: Remove `_PUSH_ROLES` concept
+**Status:** ⬜ Not Started
+
+- [ ] Remove `_PUSH_ROLES` tuple from git.py
+- [ ] Remove role-based push skip logic
+- [ ] All roles push to own branch
+
+### Step 3: Update TODO.md
+**Status:** ⬜ Not Started
+
+- [ ] Add Phase 1 completion note
+- [ ] Add short-term fallback note for delayed Phase 3
+
+### Step 4: Update redesign.md
+**Status:** ⬜ Not Started
+
+- [ ] Add "Branch + PR lifecycle" section
+
+### Step 5: Testing & Verification
+**Status:** ⬜ Not Started
+
+- [ ] Run `uv run pytest coordinator/tests -x -q`
+- [ ] Run full `uv run pytest`
+
+## Discoveries
+
+| Step | Discovery | Impact |
+|------|-----------|--------|
+| — | — | — |
