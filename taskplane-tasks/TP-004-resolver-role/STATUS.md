@@ -18,7 +18,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Set `default_entry: worker`, `default_exit: worker`
 
 ### Step 2: Create resolver prompt
-**Status:** ✅ Complete
+**Status:** 🟡 In Progress
 
 - [x] Create `factorio-bundle/prompts/resolver.md`
 - [x] Add `factorio-bundle/roles/resolver.py` so the resolver role is loadable
@@ -26,6 +26,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Document Stage B (LLM-assisted, constrained editing) workflow
 - [x] Define exit conditions and constraints using existing runner behavior only
 - [x] Represent abandonment and completion as normal agent termination summaries (no custom event emission or CI polling)
+- [ ] Unignore and commit resolver bundle files so Step 2 changes are reviewable
 
 ### Step 3: Role-specific git capability setup
 **Status:** ⬜ Not Started
@@ -58,8 +59,10 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 |------|-----------|--------|
 | 2 | Resolver needs a dedicated `roles/resolver.py` module; prompt file alone is not loadable by runner. | Expanded Step 2 scope to include role wiring. |
 | 2 | Resolver prompt must describe abandonment via normal completion text and exit immediately after push/stop; runner cannot emit arbitrary events or wait on CI. | Tightened Step 2 prompt contract to existing tool surface. |
+| 2 | `factorio-bundle/` is gitignored, so resolver prompt/role changes must be explicitly unignored to make Step 2 reviewable. | Added a revision item to version the bundle files. |
 
 | 2026-04-20 15:52 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 15:54 | Review R001 | plan Step 2: UNKNOWN |
 | 2026-04-20 15:56 | Review R001 | plan Step 2: UNKNOWN |
 | 2026-04-20 15:59 | Review R001 | plan Step 2: APPROVE |
+| 2026-04-20 16:02 | Review R001 | code Step 2: UNKNOWN |
