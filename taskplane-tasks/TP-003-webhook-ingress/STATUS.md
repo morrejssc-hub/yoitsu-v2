@@ -104,3 +104,8 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 | 2026-04-20 16:02 | ⚠️ Steering | Supervisor directed ingress app to be re-implemented as a single simple file (~50-80 lines), explicitly dropping rate limiting/lifespan/complex error handling. |
 | 2026-04-20 16:05 | Review R001 | code Step 5: REVISE (superseded by supervisor simplification directive) |
 | 2026-04-20 16:12 | Verification | `uv sync --all-packages` then `uv run pytest ingress/tests -x -q && uv run pytest trenni/tests -x -q && uv run pytest contracts/tests -x -q` passed |
+
+| 2026-04-20 15:48 | ⚠️ Steering | CRITICAL DIRECTIVE: The current implementation is REJECTED for being over-engineered.  / 1. DELETE `ingress/src/ingress/app.py` and `ingress/`. / 2. RE-IMPLEMENT `ingress/src/ingress/app.py` as a SING |
+| 2026-04-20 15:48 | ⚠️ Steering | Supervisor Directive: The previous implementation was over-engineered (277 lines). / YOUR GOAL: Re-implement `ingress/src/ingress/app.py` as a SINGLE simple file (~50-80 lines max). / NO RATE LIMITING |
+| 2026-04-20 15:48 | Worker iter 2 | done in 658s, tools: 77 |
+| 2026-04-20 15:48 | Task complete | .DONE created |
