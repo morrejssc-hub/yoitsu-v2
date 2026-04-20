@@ -18,7 +18,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Set `default_entry: worker`, `default_exit: worker`
 
 ### Step 2: Create resolver prompt
-**Status:** 🟡 In Progress
+**Status:** ✅ Complete
 
 - [x] Create `factorio-bundle/prompts/resolver.md`
 - [x] Add `factorio-bundle/roles/resolver.py` so the resolver role is loadable
@@ -26,7 +26,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Document Stage B (LLM-assisted, constrained editing) workflow
 - [x] Define exit conditions and constraints using existing runner behavior only
 - [x] Represent abandonment and completion as normal agent termination summaries (no custom event emission or CI polling)
-- [ ] Unignore and commit resolver bundle files so Step 2 changes are reviewable
+- [x] Unignore and commit resolver bundle files so Step 2 changes are reviewable
 
 ### Step 3: Role-specific git capability setup
 **Status:** ⬜ Not Started

@@ -13,7 +13,14 @@ wheels/
 .env
 
 # Standalone nested bundle repo
-factorio-bundle/
+factorio-bundle/*
+!factorio-bundle/bundle.yaml
+!factorio-bundle/prompts/
+factorio-bundle/prompts/*
+!factorio-bundle/prompts/resolver.md
+!factorio-bundle/roles/
+factorio-bundle/roles/*
+!factorio-bundle/roles/resolver.py
 factorio-bundle.backup-*/
 smoke-bundle/
 
