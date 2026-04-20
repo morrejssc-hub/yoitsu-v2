@@ -282,7 +282,7 @@ Runner 容器负责 LLM loop、工具调用、以及向 Orchestrator 请求开�
 | 事件 | 语义 | Agent 负担 |
 |---|---|---|
 | `agent.job.requested` | 在自己的 parent task 下加 sibling job | 只需 `role` 和可选 `sub_goal`；bundle / target 从 parent job 继承 |
-| `agent.task.requested` | 开一个全新 task（独立子问题）| 完整 task spec：`goal` / `role` / `bundle_url` / `target_repo` |
+| `agent.task.requested` | 开一个全新 task（独立子问题）| 完整 task spec：`goal` / `role` / `bundle_url` / `workspace_repo` |
 
 这样拆开的原因（见 redesign.md:297 原意 "create child Job(s) under same/new Task" 的两种情形）：
 - **planner → N×worker → planner eval** 链条里，workers 和 eval 都是在 **同一 task 下**加 job，不该开新 task（否则 task 终态聚合需要跨 task 关系跟踪）
@@ -338,7 +338,7 @@ class TaskRequest(BaseModel):
     goal: str
     role: str                  # 新 task root job 的 role
     bundle_url: str = ""       # 省略则继承 parent
-    target_repo: str = ""      # 省略则继承 parent
+    workspace_repo: str = ""      # 省略则继承 parent
 
 class AgentTaskRequestedData(BaseModel):
     job_id: str                # 发起方（用于审计 / 继承默认值）
@@ -452,7 +452,7 @@ class CapabilityContext:
     trenni_url: str
     pod_token: str
     bundle_path: Path
-    target_path: Path
+    workspace_path: Path
     role: str
 
 @dataclass
@@ -483,7 +483,7 @@ class CapabilityProtocol(Protocol):
 ### 5.4 runner
 
 - `_emit_stage` 的 `agent.stage.transition` → `coordinator.stage.entered` / `coordinator.stage.completed`（source 段表示逻辑归属，见 §3.5 方案 A）
-- 原单一 `spawn` tool 拆成两个工具：`spawn_job(role, sub_goal?, after?)` / `spawn_task(goal, role, bundle_url?, target_repo?)`
+- 原单一 `spawn` tool 拆成两个工具：`spawn_job(role, sub_goal?, after?)` / `spawn_task(goal, role, bundle_url?, workspace_repo?)`
 - `spawn_job` emit `agent.job.requested`，`spawn_task` emit `agent.task.requested`
 - `agent.tool.result` 加 `kind` 字段
 

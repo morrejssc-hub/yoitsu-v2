@@ -28,10 +28,10 @@ if [ -z "$SKIP_BUILD" ]; then
 fi
 
 BUNDLE_URL="${BUNDLE_URL:-https://github.com/morrejssc-hub/factorio-bundle.git}"
-TARGET_REPO="${TARGET_REPO:-$BUNDLE_URL}"
+WORKSPACE_REPO="${WORKSPACE_REPO:-$BUNDLE_URL}"
 
 echo ">>> Bundle remote: $BUNDLE_URL"
-echo ">>> Target remote: $TARGET_REPO"
+echo ">>> Target remote: $WORKSPACE_REPO"
 echo ">>> Worker count: $WORKER_COUNT"
 
 fetch_head_sha() {
@@ -116,7 +116,7 @@ for i in $(seq 1 "$WORKER_COUNT"); do
     echo ">>> [$i/$WORKER_COUNT] submitting $TASK_ID"
     uv run yoitsu submit \
         --bundle-url "$BUNDLE_URL" \
-        --target-repo "$TARGET_REPO" \
+        --target-repo "$WORKSPACE_REPO" \
         --goal "$GOAL" \
         --role worker \
         --task-id "$TASK_ID"
@@ -169,7 +169,7 @@ echo "=== Step 4: Submitting verify worker on evolved bundle ==="
 VERIFY_TASK="evolve-verify-$(date +%s)"
 uv run yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
-    --target-repo "$TARGET_REPO" \
+    --target-repo "$WORKSPACE_REPO" \
     --goal "使用 scripts 目录中的 Lua 脚本统计工厂实体数量并汇报研究进度" \
     --role worker \
     --task-id "$VERIFY_TASK"

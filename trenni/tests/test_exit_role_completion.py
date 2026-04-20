@@ -24,11 +24,11 @@ def _make_state_with_jobs() -> TrenniState:
 
     state.jobs["j-eval"] = JobState(
         job_id="j-eval", task_id="t1", role="evaluator",
-        bundle_url="b", target_repo="b", goal="g",
+        bundle_url="b", workspace_repo="b", goal="g",
     )
     state.jobs["j-worker"] = JobState(
         job_id="j-worker", task_id="t1", role="worker",
-        bundle_url="b", target_repo="b", goal="g",
+        bundle_url="b", workspace_repo="b", goal="g",
     )
     return state
 
@@ -82,7 +82,7 @@ def test_earliest_terminal_exit_job_wins() -> None:
     state.tasks["t1"].jobs = ["j-eval", "j-eval2"]
     state.jobs["j-eval2"] = JobState(
         job_id="j-eval2", task_id="t1", role="evaluator",
-        bundle_url="b", target_repo="b", goal="g",
+        bundle_url="b", workspace_repo="b", goal="g",
     )
     # j-eval2 failed but later; j-eval completed earlier
     state.jobs["j-eval"].status = "completed"
@@ -151,7 +151,7 @@ def test_launched_does_not_override_terminal_task() -> None:
     )
     state.jobs["j1"] = JobState(
         job_id="j1", task_id="t1", role="worker",
-        bundle_url="b", target_repo="b", goal="g",
+        bundle_url="b", workspace_repo="b", goal="g",
         status="pending",
     )
     state.tasks["t1"].jobs = ["j1"]

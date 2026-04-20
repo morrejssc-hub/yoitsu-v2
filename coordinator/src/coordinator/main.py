@@ -43,7 +43,7 @@ from coordinator.capability import (
     run_capability_setup,
 )
 from coordinator.emit import CoordinatorEmitter
-from coordinator.git_ops import git_clone, git_push, read_head_sha
+from coordinator.git_ops import git_clone, read_head_sha
 from coordinator.s3_ops import build_s3_client_from_env
 from coordinator.socket_server import accept_agent_result, bind_socket
 from coordinator.trenni_client import TrenniContainerClient
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 class CoordinatorConfig(BaseSettings):
     bundle_repo: str
-    target_repo: str
+    workspace_repo: str
     job_id: str
     task_id: str = ""
     role: str = "worker"
@@ -296,7 +296,7 @@ def _run_analyzer_with_timeout(
 def _stage_prepare(
     cfg: CoordinatorConfig,
     bundle_path: Path,
-    target_path: Path,
+    workspace_path: Path,
     artifacts_path: Path,
     emitter: CoordinatorEmitter,
 ) -> PrepareResult:
@@ -311,7 +311,7 @@ def _stage_prepare(
     git_clone(cfg.bundle_repo, str(bundle_path), branch="main")
 
     # Ensure target volume exists (git capability will clone if declared)
-    target_path.mkdir(parents=True, exist_ok=True)
+    workspace_path.mkdir(parents=True, exist_ok=True)
 
     bundle_sha = read_head_sha(bundle_path)
     bundle_yaml = load_bundle_yaml(bundle_path)
@@ -345,10 +345,10 @@ def _stage_prepare(
             trenni_url=cfg.trenni_api_url,
             pod_token=cfg.pod_token,
             bundle_path=bundle_path,
-            target_path=target_path,
+            workspace_path=workspace_path,
             role=cfg.role,
             bundle_repo=cfg.bundle_repo,
-            target_repo=cfg.target_repo,
+            workspace_repo=cfg.workspace_repo,
             bundle_sha=bundle_sha,
         )
         try:
@@ -419,7 +419,7 @@ def _stage_finalize(
     result,  # AgentResult type
     prepare_result: PrepareResult,
     bundle_path: Path,
-    target_path: Path,
+    workspace_path: Path,
     artifacts_path: Path,
     emitter: CoordinatorEmitter,
 ) -> bool:
@@ -437,10 +437,10 @@ def _stage_finalize(
             trenni_url=cfg.trenni_api_url,
             pod_token=cfg.pod_token,
             bundle_path=bundle_path,
-            target_path=target_path,
+            workspace_path=workspace_path,
             role=cfg.role,
             bundle_repo=cfg.bundle_repo,
-            target_repo=cfg.target_repo,
+            workspace_repo=cfg.workspace_repo,
             bundle_sha=prepare_result.bundle_sha,
             agent_result=result,
         )
@@ -472,9 +472,7 @@ def _stage_finalize(
             except Exception as exc:
                 logger.warning(f"S3 upload failed for {name!r}: {exc}")
 
-    # Push bundle (coordinator owns bundle lifecycle)
-    # Target push is handled by git capability (if declared)
-    git_push(bundle_path, cfg.bundle_repo, branch="main")
+    # Bundle is read-only — workspace push is a capability concern (see factorio-bundle/capabilities/git.py)
 
     if result.success:
         emitter.emit("coordinator.job.completed", {
@@ -562,7 +560,7 @@ def main() -> None:
     cfg: CoordinatorConfig | None = None
     emitter: CoordinatorEmitter | None = None
     bundle_path: Path | None = None
-    target_path: Path | None = None
+    workspace_path: Path | None = None
     socket_path: str | None = None
 
     try:
@@ -576,14 +574,14 @@ def main() -> None:
         )
 
         bundle_path = Path(cfg.bundle_volume)
-        target_path = Path(cfg.target_volume)
+        workspace_path = Path(cfg.target_volume)
         socket_path = str(Path(cfg.comms_volume) / "agent.sock")
         artifacts_path = bundle_path / "artifacts.yaml"
 
         # PREPARE stage
         current_stage = "prepare"
         emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "prepare"})
-        prepare_result = _stage_prepare(cfg, bundle_path, target_path, artifacts_path, emitter)
+        prepare_result = _stage_prepare(cfg, bundle_path, workspace_path, artifacts_path, emitter)
         emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "prepare"})
 
         # START stage (bind + launch agent)
@@ -598,7 +596,7 @@ def main() -> None:
         current_stage = "finalize"
         emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "finalize"})
         success = _stage_finalize(
-            cfg, result, prepare_result, bundle_path, target_path, artifacts_path, emitter
+            cfg, result, prepare_result, bundle_path, workspace_path, artifacts_path, emitter
         )
         if success:
             emitter.emit("coordinator.stage.completed", {"job_id": cfg.job_id, "stage": "finalize"})
@@ -644,10 +642,10 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
     """Build env dict for the Agent container."""
     env: dict[str, str] = {
         "BUNDLE_PATH": cfg.bundle_volume,
-        "TARGET_PATH": cfg.target_volume,
+        "WORKSPACE_PATH": cfg.target_volume,
         "COMMS_SOCKET": str(Path(cfg.comms_volume) / "agent.sock"),
         "RUNNER_BUNDLE_PATH": cfg.bundle_volume,
-        "RUNNER_TARGET_PATH": cfg.target_volume,
+        "RUNNER_WORKSPACE_PATH": cfg.target_volume,
         "RUNNER_COMMS_SOCKET": str(Path(cfg.comms_volume) / "agent.sock"),
         "RUNNER_PASLOE_URL": cfg.pasloe_url,
         "RUNNER_JOB_TIMEOUT_SECONDS": str(cfg.job_timeout_seconds),

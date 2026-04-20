@@ -27,7 +27,7 @@ class TestCapabilityContext:
             trenni_url="http://localhost:8080",
             pod_token="tok",
             bundle_path=tmp_path,
-            target_path=tmp_path,
+            workspace_path=tmp_path,
             role="worker",
         )
         assert ctx.job_id == "j1"
@@ -41,12 +41,12 @@ class TestCapabilityContext:
             trenni_url="http://localhost:8080",
             pod_token="tok",
             bundle_path=tmp_path,
-            target_path=tmp_path,
+            workspace_path=tmp_path,
             role="worker",
             task_id="t1",
             goal="do work",
             bundle_repo="https://bundle.git",
-            target_repo="https://target.git",
+            workspace_repo="https://target.git",
             bundle_sha="abc123",
         )
         assert ctx.task_id == "t1"
@@ -159,7 +159,7 @@ class TestRunCapabilitySetup:
         ])
         ctx = CapabilityContext(
             job_id="j1", trenni_url="http://x", pod_token="t",
-            bundle_path=Path("/tmp"), target_path=Path("/tmp"), role="worker",
+            bundle_path=Path("/tmp"), workspace_path=Path("/tmp"), role="worker",
         )
         events = run_capability_setup([cap], ctx)
         assert len(events) == 1
@@ -171,7 +171,7 @@ class TestRunCapabilitySetup:
         ])
         ctx = CapabilityContext(
             job_id="j1", trenni_url="http://x", pod_token="t",
-            bundle_path=Path("/tmp"), target_path=Path("/tmp"), role="worker",
+            bundle_path=Path("/tmp"), workspace_path=Path("/tmp"), role="worker",
         )
         try:
             run_capability_setup([cap], ctx)
@@ -188,7 +188,7 @@ class TestRunCapabilitySetup:
         ])
         ctx = CapabilityContext(
             job_id="j1", trenni_url="http://x", pod_token="t",
-            bundle_path=Path("/tmp"), target_path=Path("/tmp"), role="worker",
+            bundle_path=Path("/tmp"), workspace_path=Path("/tmp"), role="worker",
         )
         try:
             run_capability_setup([cap], ctx)
@@ -206,7 +206,7 @@ class TestRunCapabilityFinalize:
         ])
         ctx = CapabilityContext(
             job_id="j1", trenni_url="http://x", pod_token="t",
-            bundle_path=Path("/tmp"), target_path=Path("/tmp"), role="worker",
+            bundle_path=Path("/tmp"), workspace_path=Path("/tmp"), role="worker",
         )
         events = run_capability_finalize([cap], ctx)
         assert len(events) == 1

@@ -29,12 +29,11 @@ class RunnerConfig(BaseModel):
     job_id: str = ""                 # generated if empty
     task_id: str = ""
     bundle_path: str                 # Phase 0: local path; Phase 1+: /volumes/bundle mount
-    target_path: str = ""            # Phase 1+: /volumes/target mount
+    workspace_path: str = ""         # Phase 1+: /volumes/workspace mount (empty → tempdir)
     role: str = "worker"
     goal: str
     llm: LLMConfig = Field(default_factory=LLMConfig)
     pasloe: PasloeConfig = Field(default_factory=PasloeConfig)
-    workspace_path: str = ""         # override; empty = use target_path or create tempdir
     git_user_name: str = "Yoitsu Agent"
     git_user_email: str = "agent@yoitsu.local"
     comms_socket: str = ""           # Phase 1+: unix socket path to notify Coordinator

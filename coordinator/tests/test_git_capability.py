@@ -39,40 +39,40 @@ def test_git_fixture_has_setup_and_finalize() -> None:
     assert hasattr(git, "finalize")
 
 
-def test_git_setup_returns_error_without_target_path() -> None:
-    """setup should return error if target_path not provided."""
+def test_git_setup_returns_error_without_workspace_path() -> None:
+    """setup should return error if workspace_path not provided."""
     git = _load_git_fixture()
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=None,
+        workspace_path=None,
         role="worker",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     result = git.setup(ctx)
     assert result.ok is False
-    assert "target_path" in result.error
+    assert "workspace_path" in result.error
 
 
-def test_git_setup_returns_error_without_target_repo() -> None:
-    """setup should return error if target_repo not provided."""
+def test_git_setup_returns_error_without_workspace_repo() -> None:
+    """setup should return error if workspace_repo not provided."""
     git = _load_git_fixture()
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
-        target_repo="",  # Empty
+        workspace_repo="",  # Empty
     )
 
     result = git.setup(ctx)
     assert result.ok is False
-    assert "target_repo" in result.error
+    assert "workspace_repo" in result.error
 
 
 def test_git_setup_emits_cloned_event() -> None:
@@ -83,9 +83,9 @@ def test_git_setup_emits_cloned_event() -> None:
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     result = git.setup(ctx)
@@ -106,9 +106,9 @@ def test_git_finalize_pushes_for_worker_role() -> None:
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     result = git.finalize(ctx)
@@ -129,9 +129,9 @@ def test_git_finalize_pushes_for_architect_role() -> None:
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="architect",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     result = git.finalize(ctx)
@@ -149,9 +149,9 @@ def test_git_finalize_skips_push_for_reviewer_role() -> None:
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="reviewer",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     result = git.finalize(ctx)
@@ -166,15 +166,15 @@ def test_git_finalize_skips_push_for_reviewer_role() -> None:
     assert "role" in evt.data["details"]["reason"]
 
 
-def test_git_finalize_no_target_path() -> None:
-    """finalize should succeed silently if no target_path."""
+def test_git_finalize_no_workspace_path() -> None:
+    """finalize should succeed silently if no workspace_path."""
     git = _load_git_fixture()
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=None,
+        workspace_path=None,
         role="worker",
     )
 
@@ -203,9 +203,9 @@ def test_run_capability_setup_with_git_fixture() -> None:
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     events = run_capability_setup([git], ctx)
@@ -222,9 +222,9 @@ def test_run_capability_finalize_with_git_fixture() -> None:
         trenni_url="http://trenni:9090",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
     )
 
     events = run_capability_finalize([git], ctx)

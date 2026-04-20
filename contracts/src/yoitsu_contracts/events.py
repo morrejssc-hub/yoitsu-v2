@@ -284,7 +284,7 @@ class TaskRequest(BaseModel):
     goal: str
     role: str
     bundle_url: str = ""
-    target_repo: str = ""
+    workspace_repo: str = ""
 
     model_config = {"extra": "allow"}
 

@@ -7,7 +7,7 @@ from coordinator.main import (
 def test_build_agent_launch_uses_pod_scoped_volumes_and_runner_command() -> None:
     cfg = CoordinatorConfig(
         bundle_repo="git@example.com/bundle.git",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
         job_id="job-123",
         task_id="task-456",
         role="worker",
@@ -47,7 +47,7 @@ def test_build_agent_launch_uses_pod_scoped_volumes_and_runner_command() -> None
 def test_build_agent_launch_omits_pasloe_flag_when_url_empty() -> None:
     cfg = CoordinatorConfig(
         bundle_repo="git@example.com/bundle.git",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
         job_id="job-123",
         goal="ship fix",
         pasloe_url="",
@@ -74,7 +74,7 @@ def test_coordinator_config_reads_pod_env_vars(monkeypatch) -> None:
 
     cfg = CoordinatorConfig(
         bundle_repo="git@example.com/bundle.git",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
         job_id="job-123",
     )
 
@@ -95,7 +95,7 @@ def test_coordinator_config_validate_pod_env_missing_vars() -> None:
     """validate_pod_env should raise if POD_* vars are missing."""
     cfg = CoordinatorConfig(
         bundle_repo="git@example.com/bundle.git",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
         job_id="job-123",
         pod_id="",  # Missing
         pod_token="token-ok",

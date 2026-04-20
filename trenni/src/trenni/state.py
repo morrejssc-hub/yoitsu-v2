@@ -20,7 +20,7 @@ class JobState:
     task_id: str
     role: str
     bundle_url: str
-    target_repo: str
+    workspace_repo: str
     goal: str
     pod_id: str | None = None
     status: Literal["pending", "active", "completed", "failed", "indeterminate", "waiting", "rejected"] = "pending"
@@ -156,7 +156,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id]._seen_events.add("supervisor.job.queued")
@@ -180,7 +180,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 job.status = "active"
@@ -200,7 +200,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id]._seen_events.add("supervisor.job.failed")
@@ -216,7 +216,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id].bundle_sha = data.get("bundle_sha")
@@ -233,7 +233,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id]._seen_events.add("coordinator.job.failed")
@@ -249,7 +249,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id]._seen_events.add("agent.job.completed")
@@ -265,7 +265,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     task_id=task_id,
                     role=data.get("role", ""),
                     bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
-                    target_repo="",
+                    workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
                 state.jobs[job_id]._seen_events.add("agent.job.failed")
@@ -396,7 +396,7 @@ def _ensure_job(
     task_id: str,
     role: str,
     bundle_url: str,
-    target_repo: str,
+    workspace_repo: str,
     goal: str,
 ) -> JobState:
     job = state.jobs.get(job_id)
@@ -407,7 +407,7 @@ def _ensure_job(
             task_id=task_id,
             role=role or "worker",
             bundle_url=bundle_url,
-            target_repo=target_repo or bundle_url,
+            workspace_repo=workspace_repo or bundle_url,
             goal=goal,
         )
         return job
@@ -418,8 +418,8 @@ def _ensure_job(
         job.role = role
     if bundle_url and not job.bundle_url:
         job.bundle_url = bundle_url
-    if target_repo and not job.target_repo:
-        job.target_repo = target_repo
+    if workspace_repo and not job.workspace_repo:
+        job.workspace_repo = workspace_repo
     if goal and not job.goal:
         job.goal = goal
     if task_id:
@@ -441,7 +441,7 @@ def add_job_to_state(
     task_id: str,
     role: str,
     bundle_url: str,
-    target_repo: str,
+    workspace_repo: str,
     goal: str,
     after: list[str] | None = None,
     condition: str = "immediate",
@@ -458,7 +458,7 @@ def add_job_to_state(
         task_id=task_id,
         role=role,
         bundle_url=bundle_url,
-        target_repo=target_repo,
+        workspace_repo=workspace_repo,
         goal=goal,
         after=after or [],
         condition=condition,

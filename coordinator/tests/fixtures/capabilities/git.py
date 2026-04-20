@@ -26,18 +26,18 @@ def setup(ctx: CapabilityContext) -> CapabilityResult:
     """Clone target repo."""
     events: list[EventSpec] = []
 
-    if not ctx.target_path:
+    if not ctx.workspace_path:
         return CapabilityResult(
             ok=False,
             events=events,
-            error="target_path not provided",
+            error="workspace_path not provided",
         )
 
-    if not ctx.target_repo:
+    if not ctx.workspace_repo:
         return CapabilityResult(
             ok=False,
             events=events,
-            error="target_repo not provided",
+            error="workspace_repo not provided",
         )
 
     events.append(EventSpec(
@@ -48,7 +48,7 @@ def setup(ctx: CapabilityContext) -> CapabilityResult:
             "phase": "setup",
             "details": {
                 "action": "cloned",
-                "target_repo": ctx.target_repo,
+                "workspace_repo": ctx.workspace_repo,
             },
         },
     ))
@@ -60,7 +60,7 @@ def finalize(ctx: CapabilityContext) -> CapabilityResult:
     """Push target changes if role permits."""
     events: list[EventSpec] = []
 
-    if not ctx.target_path or not ctx.target_repo:
+    if not ctx.workspace_path or not ctx.workspace_repo:
         return CapabilityResult(ok=True, events=events)
 
     config = GitCapabilityConfig()
@@ -88,7 +88,7 @@ def finalize(ctx: CapabilityContext) -> CapabilityResult:
             "phase": "finalize",
             "details": {
                 "action": "pushed",
-                "target_repo": ctx.target_repo,
+                "workspace_repo": ctx.workspace_repo,
             },
         },
     ))

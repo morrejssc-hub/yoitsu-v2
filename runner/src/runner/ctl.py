@@ -85,12 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def cmd_submit(args: argparse.Namespace, client: PasloeClient) -> int:
     task_id = args.task_id or str(uuid.uuid4())
-    target_repo = args.target_repo or args.bundle_url
+    workspace_repo = args.workspace_repo or args.bundle_url
     event_id = client.append_event(EventTypes.TRIGGER_MANUAL_RECEIVED, data={
         "task_id": task_id,
         "goal": args.goal,
         "bundle_url": args.bundle_url,
-        "target_repo": target_repo,
+        "workspace_repo": workspace_repo,
         "role": args.role,
         "default_exit_role": args.exit_role or args.role,
     })
@@ -98,7 +98,7 @@ def cmd_submit(args: argparse.Namespace, client: PasloeClient) -> int:
     print(f"  task_id  : {task_id}")
     print(f"  event_id : {event_id}")
     print(f"  bundle   : {args.bundle_url}")
-    print(f"  target   : {target_repo}")
+    print(f"  target   : {workspace_repo}")
     print(f"  role     : {args.role}")
     print(f"\nTrack status with:")
     print(f"  yoitsu status --task-id {task_id}")

@@ -31,7 +31,7 @@ class RunnerSettings(BaseSettings):
 
     # Phase 1+: volume-based paths (set by Coordinator)
     bundle_path: str = ""           # /volumes/bundle (read-only)
-    target_path: str = ""           # /volumes/target (read-write workspace)
+    workspace_path: str = ""        # /volumes/workspace (read-write)
     comms_socket: str = ""          # /volumes/comms/agent.sock
     job_timeout_seconds: int = 28800  # 8h wall-clock budget
 

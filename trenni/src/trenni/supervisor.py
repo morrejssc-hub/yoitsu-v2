@@ -247,7 +247,7 @@ class Supervisor:
         token = self._pod_to_token.get(resolved_pod_id, "")
         env = {
             "BUNDLE_REPO": job.bundle_url,
-            "TARGET_REPO": job.target_repo or job.bundle_url,
+            "WORKSPACE_REPO": job.workspace_repo or job.bundle_url,
             "JOB_ID": job.job_id,
             "TASK_ID": job.task_id,
             "ROLE": job.role,

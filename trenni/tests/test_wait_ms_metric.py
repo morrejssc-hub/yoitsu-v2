@@ -43,7 +43,7 @@ class TestQueuedWaitMs:
     def test_job_state_has_queued_at(self) -> None:
         job = JobState(
             job_id="j1", task_id="t1", role="worker",
-            bundle_url="", target_repo="", goal="",
+            bundle_url="", workspace_repo="", goal="",
         )
         # _queued_at should exist as an optional field
         assert hasattr(job, "_queued_at"), \
@@ -56,7 +56,7 @@ class TestQueuedWaitMs:
         add_job_to_state(
             sup.state,
             job_id="j1", task_id="t1", role="worker",
-            bundle_url="", target_repo="", goal="",
+            bundle_url="", workspace_repo="", goal="",
         )
 
         # Simulate: _handle_job_requested would have emitted queued + set _queued_at
@@ -91,7 +91,7 @@ class TestQueuedWaitMs:
         add_job_to_state(
             sup.state,
             job_id="j1", task_id="t1", role="worker",
-            bundle_url="", target_repo="", goal="",
+            bundle_url="", workspace_repo="", goal="",
         )
         # No _queued_at set, no prior queued event
 
@@ -113,13 +113,13 @@ class TestQueuedWaitMs:
         add_job_to_state(
             sup.state,
             job_id="dep-job", task_id="t1", role="worker",
-            bundle_url="", target_repo="", goal="",
+            bundle_url="", workspace_repo="", goal="",
         )
         # Create the job that depends on dep-job
         add_job_to_state(
             sup.state,
             job_id="j1", task_id="t1", role="worker",
-            bundle_url="", target_repo="", goal="",
+            bundle_url="", workspace_repo="", goal="",
             after=["dep-job"],
         )
         job = sup.state.jobs["j1"]

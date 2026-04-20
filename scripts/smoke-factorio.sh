@@ -24,10 +24,10 @@ fi
 
 # GitHub HTTPS URLs (GIT_TOKEN injected into coordinator env by supervisor)
 BUNDLE_URL="https://github.com/morrejssc-hub/factorio-bundle.git"
-TARGET_REPO="https://github.com/morrejssc-hub/factorio-bundle.git"
+WORKSPACE_REPO="https://github.com/morrejssc-hub/factorio-bundle.git"
 
 echo ">>> Bundle remote: $BUNDLE_URL"
-echo ">>> Target remote: $TARGET_REPO"
+echo ">>> Target remote: $WORKSPACE_REPO"
 
 # Start Pasloe (if not running)
 echo ">>> Checking Pasloe..."
@@ -93,7 +93,7 @@ GOAL="使用 scripts/query_game_state.lua 获取游戏状态概览，包括实�
 
 uv run yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
-    --target-repo "$TARGET_REPO" \
+    --target-repo "$WORKSPACE_REPO" \
     --goal "$GOAL" \
     --role worker \
     --task-id "$TASK_ID"

@@ -45,7 +45,7 @@ def test_capability_context_dataclass() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
         bundle_sha="abc123",
     )
@@ -55,7 +55,7 @@ def test_capability_context_dataclass() -> None:
     assert ctx.trenni_url == "http://trenni.test"
     assert ctx.pod_token == "token-abc"
     assert ctx.bundle_path == Path("/bundle")
-    assert ctx.target_path == Path("/target")
+    assert ctx.workspace_path == Path("/target")
     assert ctx.role == "worker"
     assert ctx.bundle_sha == "abc123"
     assert ctx.agent_result is None
@@ -68,7 +68,7 @@ def test_capability_context_defaults() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
     assert ctx.task_id == ""
@@ -157,7 +157,7 @@ def test_run_capability_setup_collects_events() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -204,7 +204,7 @@ def test_run_capability_finalize_collects_events() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
         agent_result={"success": True},
     )
@@ -250,7 +250,7 @@ def test_run_capability_setup_raises_on_failure() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -301,7 +301,7 @@ def test_run_capability_finalize_raises_on_failure() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -334,7 +334,7 @@ def test_run_capability_setup_handles_legacy_capabilities() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -362,7 +362,7 @@ def test_run_capability_setup_handles_legacy_exceptions() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -404,7 +404,7 @@ def test_multiple_capabilities_all_success() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -458,7 +458,7 @@ def test_capability_failure_preserves_previous_events() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -494,7 +494,7 @@ def test_run_capability_setup_rejects_non_canonical_event_types() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -520,7 +520,7 @@ def test_run_capability_finalize_rejects_non_canonical_event_types() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 
@@ -543,7 +543,7 @@ def test_capability_result_without_error_on_failure() -> None:
         trenni_url="http://trenni.test",
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
-        target_path=Path("/target"),
+        workspace_path=Path("/target"),
         role="worker",
     )
 

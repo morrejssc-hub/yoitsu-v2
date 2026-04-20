@@ -54,7 +54,7 @@ class Orchestrator:
         self._events_seen: int = 0
         # job_id → spec dict for jobs waiting on condition/after dependencies.
         # Each value: {"role", "sub_goal", "after", "condition", "task_id", "goal",
-        #              "bundle_url", "target_repo"}
+        #              "bundle_url", "workspace_repo"}
         self._pending_job_specs: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
@@ -442,7 +442,7 @@ class Orchestrator:
             task_id=task_id,
             role=role,
             bundle_url=task.bundle_url,
-            target_repo=task.bundle_url,
+            workspace_repo=task.bundle_url,
             goal=task.goal,
         )
 
@@ -495,7 +495,7 @@ class Orchestrator:
         if not task_id:
             task_id = self._stable_id("task", "trigger", event_id, data.get("goal", ""))
         bundle_url = data.get("bundle_url", "")
-        target_repo = data.get("target_repo") or bundle_url
+        workspace_repo = data.get("workspace_repo") or bundle_url
         goal = data.get("goal", "")
         role = data.get("role", "worker")
         # Prefer trigger-supplied exit role; fall back to bundle.yaml roles.default_exit;
@@ -535,7 +535,7 @@ class Orchestrator:
             task_id=task_id,
             role=role,
             bundle_url=bundle_url,
-            target_repo=target_repo,
+            workspace_repo=workspace_repo,
             goal=goal,
         )
         logger.info(f"Created Job {job_id[:8]} for Task {task_id[:8]} role={role!r}")
@@ -570,7 +570,7 @@ class Orchestrator:
 
         task_id = parent_job.task_id
         bundle_url = parent_job.bundle_url
-        target_repo = parent_job.target_repo
+        workspace_repo = parent_job.workspace_repo
 
         # First pass: compute all job_ids in this batch so we can resolve 'after' refs.
         # event_id is included in the seed so a second agent.job.requested from the same
@@ -615,7 +615,7 @@ class Orchestrator:
                     task_id=task_id,
                     role=role,
                     bundle_url=bundle_url,
-                    target_repo=target_repo,
+                    workspace_repo=workspace_repo,
                     goal=goal,
                     after=resolved_after,
                     condition=condition,
@@ -642,7 +642,7 @@ class Orchestrator:
                     "task_id": task_id,
                     "goal": goal,
                     "bundle_url": bundle_url,
-                    "target_repo": target_repo,
+                    "workspace_repo": workspace_repo,
                 }
                 # Create the JobState in "waiting" status so the task sees it
                 existing = self.state.jobs.get(job_id)
@@ -653,7 +653,7 @@ class Orchestrator:
                         task_id=task_id,
                         role=role,
                         bundle_url=bundle_url,
-                        target_repo=target_repo,
+                        workspace_repo=workspace_repo,
                         goal=goal,
                         after=resolved_after,
                         condition=condition,
@@ -685,15 +685,15 @@ class Orchestrator:
             bundle_url = task_spec.get("bundle_url", "")
             if not bundle_url and parent_job:
                 bundle_url = parent_job.bundle_url
-            target_repo = task_spec.get("target_repo", "")
-            if not target_repo and parent_job:
-                target_repo = parent_job.target_repo
-            if not target_repo:
-                target_repo = bundle_url
+            workspace_repo = task_spec.get("workspace_repo", "")
+            if not workspace_repo and parent_job:
+                workspace_repo = parent_job.workspace_repo
+            if not workspace_repo:
+                workspace_repo = bundle_url
 
             task_id = task_spec.get("task_id") or self._stable_id(
                 "task", "spawn", event_id, str(index),
-                parent_job_id, goal, role, bundle_url, target_repo,
+                parent_job_id, goal, role, bundle_url, workspace_repo,
             )
             job_id = self._stable_id("job", "spawn", task_id, role)
 
@@ -722,7 +722,7 @@ class Orchestrator:
                 task_id=task_id,
                 role=role,
                 bundle_url=bundle_url,
-                target_repo=target_repo,
+                workspace_repo=workspace_repo,
                 goal=goal,
             )
             logger.info(
@@ -975,7 +975,7 @@ class Orchestrator:
             task_id=task_id,
             role="optimizer",
             bundle_url=bundle_url,
-            target_repo=bundle_url,
+            workspace_repo=bundle_url,
             goal=goal,
         )
         logger.info(

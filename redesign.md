@@ -275,8 +275,8 @@ POST /sources                       # 注册 source
 @dataclass
 class CapabilityContext:
     job_id: str; trenni_url: str; pod_token: str
-    bundle_path: Path; target_path: Path
-    role: str; bundle_repo: str; target_repo: str
+    bundle_path: Path; workspace_path: Path
+    role: str; bundle_repo: str; workspace_repo: str
     bundle_sha: str; agent_result: Any = None  # finalize 才有
 
 @dataclass

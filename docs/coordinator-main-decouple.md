@@ -71,7 +71,7 @@ class CapabilityContext:
     trenni_url: str
     pod_token: str
     bundle_path: Path
-    target_path: Path
+    workspace_path: Path
     role: str
 
 @dataclass
@@ -150,7 +150,7 @@ coordinator 侧：
 **改法**: 只把 **target 工作区准备** 下沉为 capability：
 
 - 新增 `git` capability：
-  - `setup(ctx)`：在 `ctx.target_path` 执行 `git clone` + 身份配置
+  - `setup(ctx)`：在 `ctx.workspace_path` 执行 `git clone` + 身份配置
   - `finalize(ctx)`：检查 diff，按 `ctx.role` 判断是否 push（见 memory `change_role_push.md`）
 - coordinator 只保证 `target_volume` 存在且可写，不 clone 也不 push target
 - coordinator 仍然 clone bundle、push bundle（bundle push 的角色判定保留在 coordinator，因为它不是能力可选项）

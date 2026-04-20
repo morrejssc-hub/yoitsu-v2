@@ -306,7 +306,7 @@ def _emit_pending_task_terminals(self) -> None:
 ```python
 if cfg.role == "implementer":
     git_push(bundle_path, cfg.bundle_repo, branch="main")
-git_push(target_path, cfg.target_repo, branch="main")
+git_push(workspace_path, cfg.workspace_repo, branch="main")
 ```
 
 ---

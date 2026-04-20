@@ -45,7 +45,7 @@ def test_check_task_exit_role_returns_exit_job_id_and_pending() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="failed",
     )
@@ -74,7 +74,7 @@ def test_check_task_exit_role_returns_exit_job_id_and_completed() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="completed",
     )
@@ -103,7 +103,7 @@ def test_check_task_exit_role_no_change_when_no_terminal_exit_job() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="active",  # not terminal
     )
@@ -131,7 +131,7 @@ def test_check_task_exit_role_skips_already_pending_task() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="failed",
     )
@@ -170,7 +170,7 @@ def test_launch_ready_jobs_skips_exit_job_failed_pending_tasks() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="failed",
     )
@@ -184,7 +184,7 @@ def test_launch_ready_jobs_skips_exit_job_failed_pending_tasks() -> None:
         task_id="t1",
         role="worker",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
     )
 
@@ -216,7 +216,7 @@ def test_emit_pending_task_pending_emits_event() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="failed",
     )
@@ -253,7 +253,7 @@ def test_emit_pending_task_pending_skips_already_emitted() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="failed",
     )
@@ -285,7 +285,7 @@ def test_emit_pending_task_terminals_includes_exit_job_id() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="completed",
     )
@@ -320,7 +320,7 @@ def test_find_exit_job_id_with_status_filter() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="completed",
     )
@@ -332,7 +332,7 @@ def test_find_exit_job_id_with_status_filter() -> None:
         task_id="t1",
         role="evaluator",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
         status="failed",
     )
@@ -375,7 +375,7 @@ def test_initial_pending_allows_launch() -> None:
         task_id="t1",
         role="worker",
         bundle_url="b",
-        target_repo="b",
+        workspace_repo="b",
         goal="g",
     )
 

@@ -40,7 +40,7 @@ def _make_orch_with_stalled_task(
         task_id=task_id,
         role="worker",
         bundle_url="git@example.com/bundle.git",
-        target_repo="git@example.com/bundle.git",
+        workspace_repo="git@example.com/bundle.git",
         goal="do work",
     )
     orch.state.jobs[job_id].status = "completed" if not add_pending_job else "pending"

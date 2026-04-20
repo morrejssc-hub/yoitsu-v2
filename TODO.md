@@ -37,7 +37,7 @@
 
 **动机**
 
-目前 `CapabilityContext` 塞了 `job_id / task_id / goal / role / trenni_url / pod_token / bundle_path / target_path / bundle_repo / target_repo / bundle_sha / agent_result` 共 12 项。其中 `task_id`、`goal` 几乎没有真实使用场景 —— 事件丰富化是 coordinator 的职责（capability 只返回 `(type, data)`），capability 没必要知道 task 级语义。
+目前 `CapabilityContext` 塞了 `job_id / task_id / goal / role / trenni_url / pod_token / bundle_path / workspace_path / bundle_repo / workspace_repo / bundle_sha / agent_result` 共 12 项。其中 `task_id`、`goal` 几乎没有真实使用场景 —— 事件丰富化是 coordinator 的职责（capability 只返回 `(type, data)`），capability 没必要知道 task 级语义。
 
 **暂缓原因**
 
@@ -78,35 +78,13 @@
 
 ---
 
-## 4. Factorio bundle 独立 repo 的 capability 迁移
-
-**动机**
-
-`coordinator-main-decouple` Task 3/5 要求 bundle capabilities 迁移到新契约（`CapabilityResult` 签名）并新增 `git` capability。yoitsu-v2 这边 `factorio-bundle/capabilities/*.py` 被 .gitignore，不在本仓库提交范围。
-
-**暂缓原因**
-
-bundle 是独立 repo，需要在 bundle repo 内单独提 PR：
-- `factorio_server.py` 迁移到 `setup(ctx) -> CapabilityResult` / `finalize(ctx) -> CapabilityResult`
-- 新增 `git.py`（target workspace clone/push，含 role-based push 判定）
-- `bundle.yaml` 的 `capabilities:` 列表新增 `git`
-
-**重新考虑触发**
-
-- coordinator 侧 smoke test 通过后，在 bundle repo 内立刻提交（否则 smoke test 跑不起来）。
-
-**当前如何不被绊倒**
-
-- 这是 smoke test 的**硬依赖**；smoke test 失败首个怀疑点就是 bundle 里缺 `git.py` 或 capability 签名还是老的。
-
-
-## 5. Trenni Lifecycle
+## 4. Trenni Lifecycle
 
 start/pause/resume/stop
 
 ---
 
-## 6. Task 级事实验证层（evaluator / analyzer 幻觉兜底）
+## 5. Task 级事实验证层（evaluator / analyzer 幻觉兜底）
 
 **动机**
 
@@ -140,29 +118,6 @@ Pipeline 已移除 `require_commit` 硬 gate —— agent clean stop 即 job 成
 
 ---
 
-## 7. Coordinator `_stage_finalize` 重复 push 导致 non-fast-forward 错误
+## ~~6. Coordinator `_stage_finalize` 重复 push~~（已解决，2026-04-20）
 
-**动机**
-
-演化冒烟测试中发现：runner 侧的内置 finalization（`_try_git_commit`）已在 agent 执行后将 workspace 变更 push 到 target_repo；但 coordinator 的 `_stage_finalize`（`main.py:477`）随后又对 `bundle_repo` 调用一次 `git_push`。
-
-当 `bundle_url == target_repo`（smoke test 默认配置）时，两次 push 指向同一 remote：
-- 第一次（runner）：成功，remote SHA 前进；
-- 第二次（coordinator finalize）：失败，本地 clone 落后 → `_pygit2.GitError: cannot push because a reference that you are trying to update on the remote contains commits that are not present locally`
-
-同时，与 implementer 并发运行的 worker 也在 finalize 时推送旧 SHA，同样触发此错误，导致 coordinator.job.failed。实际演化结果（SHA 变更）不受影响，但日志里出现误导性的 job failure，且 Trenni 的 task.failed 事件可能影响后续 observation 计数。
-
-**暂缓原因**
-
-- 当前 coordinator finalize 里这次 push 的意图不完全明确（可能是为 worker 推 observations/artifacts，也可能是历史遗留）；需先确认它的语义再决定删除还是改为 fetch-rebase-push；
-- 已知 smoke test 依然 pass，演化功能正确，紧急度低；
-
-**重新考虑触发**
-
-- coordinator.job.failed 导致 Trenni 误判 task 失败并触发非预期重试；
-- 或引入真正的 artifact push 需求，届时统一设计 finalize push 路径。
-
-**当前如何不被绊倒**
-
-- Trenni 侧 `orchestrator.task.failed` 已由真实的 job 失败决定，目前 implementer 的 push 成功（git.pushed 事件正常），coordinator.job.failed 只影响 task 状态标记；
-- 监控 `coordinator.job.failed` 事件的 `stage: finalize` 字段可快速区分此类误报。
+bundle 是 coordinator 的只读加载物，不再在 finalize 阶段 push。workspace 的 clone/push 统一下放到 capability（`factorio-bundle/capabilities/git.py`）。同时把 `target_path/target_repo` 概念重命名为 `workspace_path/workspace_repo`，消除"target"带来的歧义。

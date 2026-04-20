@@ -65,14 +65,14 @@ class CapabilityContext:
     trenni_url: str
     pod_token: str
     bundle_path: Path
-    target_path: Path
+    workspace_path: Path
     role: str
     task_id: str = ""
     goal: str = ""
 
     # Repo URLs for capabilities that need them (e.g., git capability)
     bundle_repo: str = ""
-    target_repo: str = ""
+    workspace_repo: str = ""
 
     # Additional metadata capabilities may need
     bundle_sha: str = ""

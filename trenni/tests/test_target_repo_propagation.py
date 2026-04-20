@@ -16,23 +16,23 @@ def _new_orchestrator():
     return Orchestrator(settings, _FakeSupervisor())
 
 
-def test_trigger_carries_target_repo() -> None:
+def test_trigger_carries_workspace_repo() -> None:
     sup = _new_orchestrator()
     sup._handle_trigger(
         {
             "task_id": "task-1",
             "goal": "do work",
             "bundle_url": "git@example.com/bundle.git",
-            "target_repo": "git@example.com/target.git",
+            "workspace_repo": "git@example.com/target.git",
             "role": "worker",
         }
     )
     assert len(sup.state.jobs) == 1
     job = next(iter(sup.state.jobs.values()))
-    assert job.target_repo == "git@example.com/target.git"
+    assert job.workspace_repo == "git@example.com/target.git"
 
 
-def test_trigger_defaults_target_repo_to_bundle() -> None:
+def test_trigger_defaults_workspace_repo_to_bundle() -> None:
     sup = _new_orchestrator()
     sup._handle_trigger(
         {
@@ -43,10 +43,10 @@ def test_trigger_defaults_target_repo_to_bundle() -> None:
         }
     )
     job = next(iter(sup.state.jobs.values()))
-    assert job.target_repo == "git@example.com/bundle.git"
+    assert job.workspace_repo == "git@example.com/bundle.git"
 
 
-def test_spawn_inherits_parent_target_repo() -> None:
+def test_spawn_inherits_parent_workspace_repo() -> None:
     sup = _new_orchestrator()
     sup.state.tasks["task-parent"] = TaskState(
         task_id="task-parent",
@@ -59,7 +59,7 @@ def test_spawn_inherits_parent_target_repo() -> None:
         task_id="task-parent",
         role="worker",
         bundle_url="git@example.com/bundle.git",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
         goal="p",
     )
 
@@ -72,4 +72,4 @@ def test_spawn_inherits_parent_target_repo() -> None:
 
     children = [j for jid, j in sup.state.jobs.items() if jid != "job-parent"]
     assert len(children) == 1
-    assert children[0].target_repo == "git@example.com/target.git"
+    assert children[0].workspace_repo == "git@example.com/target.git"

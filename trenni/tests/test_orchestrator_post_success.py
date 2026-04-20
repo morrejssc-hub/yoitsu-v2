@@ -33,7 +33,7 @@ def _setup_job(sup: Orchestrator, job_id: str = "job-1", pod_id: str = "yoitsu-j
         task_id="task-1",
         role="worker",
         bundle_url="git@example.com/bundle.git",
-        target_repo="git@example.com/target.git",
+        workspace_repo="git@example.com/target.git",
         goal="do work",
     ).pod_id = pod_id
 

@@ -52,8 +52,8 @@ def run_pipeline(config: RunnerConfig) -> None:
     bundle_path = Path(config.bundle_path).resolve()
 
     workspace_was_temp = False
-    # Workspace resolution order: explicit > target_path volume > tempdir
-    workspace: str = config.workspace_path or config.target_path
+    # Workspace resolution order: configured path > tempdir
+    workspace: str = config.workspace_path
 
     # Install wall-clock timeout (SIGALRM; Unix only)
     if config.job_timeout_seconds > 0:

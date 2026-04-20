@@ -33,7 +33,7 @@ class _Harness:
 
 def _configure_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("BUNDLE_REPO", "git@example.com/bundle.git")
-    monkeypatch.setenv("TARGET_REPO", "git@example.com/target.git")
+    monkeypatch.setenv("WORKSPACE_REPO", "git@example.com/target.git")
     monkeypatch.setenv("JOB_ID", "job-123")
     monkeypatch.setenv("TASK_ID", "task-456")
     monkeypatch.setenv("ROLE", "worker")
@@ -66,7 +66,7 @@ def _install_success_harness(
     monkeypatch.setattr("coordinator.main._cleanup_socket", lambda server, socket_path: None)
     monkeypatch.setattr(
         "coordinator.main._stage_prepare",
-        lambda cfg, bundle_path, target_path, artifacts_path, emitter: prepare_result,
+        lambda cfg, bundle_path, workspace_path, artifacts_path, emitter: prepare_result,
     )
     monkeypatch.setattr(
         "coordinator.main._stage_start_agent",
@@ -87,7 +87,7 @@ def _install_success_harness(
         result,
         prepare_result_arg,
         bundle_path,
-        target_path,
+        workspace_path,
         artifacts_path,
         emitter_arg,
     ) -> bool:
@@ -188,8 +188,6 @@ def test_stage_finalize_agent_failure_payload_includes_stage_field(
 
     from coordinator.main import _stage_finalize
 
-    monkeypatch.setattr("coordinator.main.git_push", lambda *args, **kwargs: None)
-
     success = _stage_finalize(
         cfg=type(
             "Cfg",
@@ -198,13 +196,13 @@ def test_stage_finalize_agent_failure_payload_includes_stage_field(
                 "job_id": "job-123",
                 "task_id": "task-456",
                 "bundle_repo": "git@example.com/bundle.git",
-                "target_repo": "git@example.com/target.git",
+                "workspace_repo": "git@example.com/target.git",
             },
         )(),
         result=AgentResult(success=False, error="agent failed"),
         prepare_result=prepare_result,
         bundle_path=Path("/tmp/bundle"),
-        target_path=Path("/tmp/target"),
+        workspace_path=Path("/tmp/target"),
         artifacts_path=Path("/tmp/bundle/artifacts.yaml"),
         emitter=_Emitter(),
     )
@@ -232,7 +230,7 @@ def test_main_fail_fast_when_pod_env_missing(monkeypatch: pytest.MonkeyPatch) ->
     """
     # Set minimal env - missing POD_* vars
     monkeypatch.setenv("BUNDLE_REPO", "git@example.com/bundle.git")
-    monkeypatch.setenv("TARGET_REPO", "git@example.com/target.git")
+    monkeypatch.setenv("WORKSPACE_REPO", "git@example.com/target.git")
     monkeypatch.setenv("JOB_ID", "job-456")
     monkeypatch.setenv("PASLOE_URL", "http://pasloe.test")
     # Missing: POD_ID, POD_TOKEN, POD_TRENNI_URL, POD_*_VOL
