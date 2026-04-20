@@ -9,10 +9,13 @@ Cleanup and documentation after branch+PR migration.
 ## Steps
 
 ### Step 1: Remove default branch="main" fallback from git_push
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
+**Iteration:** 1
+**Current Step:** Step 1: Remove default branch="main" fallback from git_push
+**Last Updated:** 2026-04-20
 
-- [ ] Change `branch: str = "main"` to `branch: str` (required parameter)
-- [ ] Verify all call sites pass explicit branch argument
+- [x] Change `branch: str = "main"` to `branch: str` (required parameter)
+- [x] Verify all call sites pass explicit branch argument
 
 ### Step 2: Remove `_PUSH_ROLES` concept
 **Status:** ⬜ Not Started
@@ -42,4 +45,6 @@ Cleanup and documentation after branch+PR migration.
 
 | Step | Discovery | Impact |
 |------|-----------|--------|
-| — | — | — |
+| 1 | `grep -RIn "git_push\\s*(" . --include='*.py'` found only the function definition in `coordinator/src/coordinator/git_ops.py`; there are currently no in-repo call sites to update. | Safe to require explicit `branch` with no caller changes in this worktree. |
+
+| 2026-04-20 14:59 | Task started | Runtime V2 lane-runner execution |
