@@ -29,6 +29,10 @@ class EventTypes:
     TRIGGER_MANUAL_RECEIVED = "trigger.manual.received"
     TRIGGER_EXTERNAL_RECEIVED = "trigger.external.received"
 
+    # Bundle / trigger rejection (fail-fast validation)
+    TRENNI_BUNDLE_REJECTED = "trenni.bundle.rejected"
+    TRIGGER_REJECTED = "trigger.validation.rejected"
+
     # Trenni ControlPlane lifecycle
     TRENNI_CONTROL_PLANE_STARTED = "trenni.control_plane.started"
     TRENNI_CONTROL_PLANE_PAUSED = "trenni.control_plane.paused"
