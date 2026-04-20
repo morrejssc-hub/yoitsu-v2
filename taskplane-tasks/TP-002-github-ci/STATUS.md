@@ -9,8 +9,13 @@ Add GitHub Actions CI workflow to factorio-bundle for Lua validation and bundle 
 ## Steps
 
 ### Step 1: Create GitHub Actions workflow
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
+**Iteration:** 1
+**Current Step:** Step 1: Create GitHub Actions workflow
+**Last Updated:** 2026-04-20
 
+- [ ] Define workflow bootstrap for validating `bundle.yaml` in the standalone factorio-bundle repo
+- [ ] Choose and document a concrete Lua validation toolchain/command for CI
 - [ ] Create `factorio-bundle/.github/workflows/validate.yml`
 - [ ] Add Lua syntax/lint check job
 - [ ] Add bundle.yaml schema validation job
@@ -31,4 +36,13 @@ Add GitHub Actions CI workflow to factorio-bundle for Lua validation and bundle 
 
 | Step | Discovery | Impact |
 |------|-----------|--------|
-| — | — | — |
+| 1 | `factorio-bundle/` is not present in this worktree and is gitignored here, so workflow changes are not directly commit-able in the current repo without creating local ignored files. | May require local staging-only verification plus supervisor guidance if the bundle repo is intentionally absent. |
+
+## Notes
+
+- R001 plan review: explicitly bootstrap `yoitsu_contracts` for schema validation in the standalone bundle repo.
+- R001 plan review: choose one concrete Lua validation toolchain/command instead of leaving `luacheck` vs `luac -p` open-ended.
+
+| 2026-04-20 14:59 | Task started | Runtime V2 lane-runner execution |
+| 2026-04-20 15:00 | R001 plan review requested explicit Python bootstrap and concrete Lua toolchain before implementation | Added revision checkpoints to Step 1 |
+| 2026-04-20 15:01 | Review R001 | plan Step 1: UNKNOWN |
