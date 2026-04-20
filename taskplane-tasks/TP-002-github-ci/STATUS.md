@@ -57,3 +57,7 @@ Add GitHub Actions CI workflow to factorio-bundle for Lua validation and bundle 
 | 2026-04-20 15:09 | Cloned `https://github.com/morrejssc-hub/factorio-bundle.git` into `factorio-bundle/` | Enabled Step 1 and Step 2 edits in the standalone bundle repo |
 | 2026-04-20 15:13 | Verified workflow YAML parsing and bundle schema loading locally | `uv run --with pyyaml python` parsed `validate.yml`; `uv run --with ../contracts python` loaded `bundle.yaml` |
 | 2026-04-20 15:13 | Verified Lua syntax checks locally, including an intentional failure case | Podman `alpine:3.20` + `lua5.4` succeeded on existing scripts and failed on a temporary malformed Lua file |
+
+| 2026-04-20 15:10 | Agent reply | TP-002 complete. Cloned and updated standalone factorio-bundle repo with CI workflow + repository settings doc, committed nested repo changes (68eadf8, 6d54494), ran local verification (YAML parse, bu |
+| 2026-04-20 15:10 | Worker iter 1 | done in 645s, tools: 82 |
+| 2026-04-20 15:10 | Task complete | .DONE created |
