@@ -5,7 +5,6 @@ import hmac
 import os
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 
 from yoitsu_contracts.events import EventTypes, IngressGithubReceivedData
@@ -63,6 +62,8 @@ async def github_webhook(request: Request) -> dict[str, str]:
 
 
 def main() -> None:
+    import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8090")))
 
 
