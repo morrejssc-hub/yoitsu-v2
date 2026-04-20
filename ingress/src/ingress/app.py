@@ -22,6 +22,7 @@ MAX_BODY_BYTES = 1_000_000
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_REQUESTS = 60
 INGRESS_SOURCE_ID = "ingress.github-webhook"
+INGRESS_EVENT_TYPE = "ingress.github.received"
 PASLOE_APPEND_TIMEOUT_SECONDS = 10.0
 
 _rate_limit_buckets: dict[str, Deque[float]] = defaultdict(deque)
@@ -109,8 +110,10 @@ def _map_pull_request_closed(payload: Mapping[str, Any]) -> dict[str, Any] | Non
         return None
     pull_request = _as_mapping(payload.get("pull_request"))
     pr_url = _get_pull_request_url(pull_request)
-    head = _as_mapping(pull_request.get("head"))
+    if not pr_url:
+        return None
 
+    head = _as_mapping(pull_request.get("head"))
     return {
         "kind": "pr_merged" if bool(pull_request.get("merged")) else "pr_abandoned",
         "pr_url": pr_url,
@@ -152,6 +155,9 @@ def _map_pull_request_synchronize(payload: Mapping[str, Any]) -> dict[str, Any] 
         return None
 
     pr_url = _get_pull_request_url(pull_request)
+    if not pr_url:
+        return None
+
     head = _as_mapping(pull_request.get("head"))
     return {
         "kind": "pr_conflict",
@@ -177,7 +183,7 @@ def _map_github_event(event_name: str, payload: Mapping[str, Any], delivery_id: 
     mapped["github_event"] = event_name
     return {
         "source_id": INGRESS_SOURCE_ID,
-        "type": "trigger.external.received",
+        "type": INGRESS_EVENT_TYPE,
         "data": mapped,
     }
 

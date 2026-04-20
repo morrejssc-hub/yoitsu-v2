@@ -31,8 +31,8 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 - [x] Handle ambiguous GitHub payloads by logging/dropping unresolved PR notifications
 - [x] Forward events to Pasloe `POST /events`
 - [x] Use a fixed ingress source ID and synchronous Pasloe error handling
-- [ ] Emit PR webhook notifications under a dedicated ingress event type to avoid trigger collisions
-- [ ] Drop `pull_request` notifications that cannot produce a concrete PR URL
+- [x] Emit PR webhook notifications under a dedicated ingress event type to avoid trigger collisions
+- [x] Drop `pull_request` notifications that cannot produce a concrete PR URL
 
 ### Step 3: Add new event types to contracts
 **Status:** ⬜ Not Started
