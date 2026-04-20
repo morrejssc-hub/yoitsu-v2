@@ -9,14 +9,17 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 ## Steps
 
 ### Step 1: Modify setup() to create per-job work branch
-**Status:** ⬜ Not Started
+**Status:** ✅ Complete
+**Iteration:** 1
+**Current Step:** Step 2: Modify finalize() to push to job branch and create PR
+**Last Updated:** 2026-04-20
 
-- [ ] Add `git_checkout_work_branch(ctx.workspace_path, ctx.job_id)` after `git_clone()` in `setup()`
-- [ ] Update `git.cloned` event to include branch name
-- [ ] Verify `git_checkout_work_branch` handles edge cases (unborn repo)
+- [x] Add `git_checkout_work_branch(ctx.workspace_path, ctx.job_id)` after `git_clone()` in `setup()`
+- [x] Update `git.cloned` event to include branch name
+- [x] Verify `git_checkout_work_branch` handles edge cases (unborn repo)
 
 ### Step 2: Modify finalize() to push to job branch and create PR
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
 
 - [ ] Change push branch from `"main"` to `f"job/{ctx.job_id}"`
 - [ ] Call `create_pull_request()` after successful push
@@ -49,3 +52,6 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 | Step | Discovery | Impact |
 |------|-----------|--------|
 | — | — | — |
+
+| 2026-04-20 14:33 | Task started | Runtime V2 lane-runner execution |
+| 2026-04-20 14:36 | Review R001 | plan Step 1: APPROVE |

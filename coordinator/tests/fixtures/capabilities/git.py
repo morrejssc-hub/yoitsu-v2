@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 
+from coordinator.git_ops import git_checkout_work_branch
 from yoitsu_contracts.capability import CapabilityContext, CapabilityResult, EventSpec
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ def setup(ctx: CapabilityContext) -> CapabilityResult:
             error="workspace_repo not provided",
         )
 
+    branch_name = git_checkout_work_branch(ctx.workspace_path, ctx.job_id)
+
     events.append(EventSpec(
         type="coordinator.capability.completed",
         data={
@@ -49,6 +52,7 @@ def setup(ctx: CapabilityContext) -> CapabilityResult:
             "details": {
                 "action": "cloned",
                 "workspace_repo": ctx.workspace_repo,
+                "branch": branch_name,
             },
         },
     ))

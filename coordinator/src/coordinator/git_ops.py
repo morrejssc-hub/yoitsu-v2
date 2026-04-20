@@ -60,11 +60,21 @@ def git_checkout_work_branch(repo_path: Path, job_id: str) -> str:
     """Create and checkout job/<job_id> branch. Returns branch name."""
     repo = pygit2.Repository(str(repo_path))
     branch_name = f"job/{job_id}"
+    branch_ref = f"refs/heads/{branch_name}"
+
     if repo.head_is_unborn:
+        repo.set_head(branch_ref)
+        logger.info(f"Set unborn HEAD to work branch: {branch_name}")
         return branch_name
-    commit = repo.get(repo.head.target)
-    repo.branches.local.create(branch_name, commit)
-    repo.checkout(f"refs/heads/{branch_name}")
+
+    try:
+        branch = repo.branches.local[branch_name]
+    except KeyError:
+        commit = repo.get(repo.head.target)
+        branch = repo.branches.local.create(branch_name, commit)
+
+    repo.checkout(branch)
+    repo.set_head(branch.name)
     logger.info(f"Checked out work branch: {branch_name}")
     return branch_name
 
