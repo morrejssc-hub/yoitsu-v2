@@ -1,0 +1,20 @@
+[project]
+name = "ingress"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+    "yoitsu-contracts",
+]
+
+[project.scripts]
+ingress = "ingress.app:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+yoitsu-contracts = { workspace = true }

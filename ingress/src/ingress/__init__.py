@@ -1,0 +1,1 @@
+"""Yoitsu webhook ingress service."""

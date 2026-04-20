@@ -121,6 +121,9 @@ class TestRetainedConstants:
     def test_trigger_external_received(self):
         assert ev.EventTypes.TRIGGER_EXTERNAL_RECEIVED == "trigger.external.received"
 
+    def test_ingress_github_received(self):
+        assert ev.EventTypes.INGRESS_GITHUB_RECEIVED == "ingress.github.received"
+
     def test_supervisor_job_launched(self):
         assert ev.EventTypes.SUPERVISOR_JOB_LAUNCHED == "supervisor.job.launched"
 
@@ -499,3 +502,45 @@ class TestTaskLifecycleHelpers:
     def test_orchestrator_task_pending_constant_exists(self):
         assert hasattr(ev.EventTypes, "ORCHESTRATOR_TASK_PENDING")
         assert ev.EventTypes.ORCHESTRATOR_TASK_PENDING == "orchestrator.task.pending"
+
+    def test_orchestrator_pr_updated_constant_exists(self):
+        assert hasattr(ev.EventTypes, "ORCHESTRATOR_PR_UPDATED")
+        assert ev.EventTypes.ORCHESTRATOR_PR_UPDATED == "orchestrator.pr.updated"
+
+    def test_ingress_github_received_data_model_validates(self):
+        payload = ev.IngressGithubReceivedData(
+            kind="ci_failed",
+            pr_url="https://github.com/acme/yoitsu/pull/42",
+            head_sha="abc123",
+            failure_excerpt="tests failed",
+            delivery_id="delivery-1",
+            github_event="check_suite",
+        ).model_dump()
+
+        assert payload["kind"] == "ci_failed"
+        assert payload["pr_url"].endswith("/42")
+        assert payload["failure_excerpt"] == "tests failed"
+
+    def test_orchestrator_pr_updated_data_model_validates(self):
+        payload = ev.OrchestratorPrUpdatedData(
+            job_id="job-1",
+            pr_url="https://github.com/acme/yoitsu/pull/42",
+            kind="pr_conflict",
+            head_sha="deadbeef",
+        ).model_dump()
+
+        assert payload == {
+            "job_id": "job-1",
+            "pr_url": "https://github.com/acme/yoitsu/pull/42",
+            "kind": "pr_conflict",
+            "head_sha": "deadbeef",
+            "failure_excerpt": None,
+        }
+
+    def test_pr_update_kind_rejects_unknown_values(self):
+        with pytest.raises(Exception):
+            ev.OrchestratorPrUpdatedData(
+                job_id="job-1",
+                pr_url="https://github.com/acme/yoitsu/pull/42",
+                kind="unexpected",
+            )
