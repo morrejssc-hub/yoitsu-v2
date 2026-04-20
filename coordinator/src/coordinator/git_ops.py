@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 import pygit2
@@ -45,12 +47,30 @@ def git_push(
     branch: str = "main",
     author_name: str = "Yoitsu Coordinator",
     author_email: str = "coordinator@yoitsu.local",
+    force_with_lease: bool = False,
 ) -> None:
     """Push HEAD to the remote. Creates the branch if it doesn't exist."""
     repo = pygit2.Repository(str(repo_path))
     if repo.head_is_unborn:
         logger.debug(f"Skipping push — repo at {repo_path} has no commits")
         return
+
+    if force_with_lease:
+        authenticated_remote = _with_cli_credentials(remote_url)
+        try:
+            subprocess.run(
+                ["git", "push", "--force-with-lease", authenticated_remote, f"HEAD:refs/heads/{branch}"],
+                cwd=repo_path,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            logger.info(f"Force-pushed {branch} → {remote_url}")
+            return
+        except subprocess.CalledProcessError as exc:
+            message = exc.stderr.strip() or exc.stdout.strip() or str(exc)
+            logger.error(f"Force push failed: {message}")
+            raise RuntimeError(message) from exc
 
     callbacks = pygit2.RemoteCallbacks(credentials=_make_credentials(remote_url))
     remote = repo.remotes.create_anonymous(remote_url)
@@ -193,3 +213,17 @@ def _make_credentials(url: str) -> pygit2.Keypair | pygit2.UserPass | None:
     if ssh_key:
         return pygit2.Keypair("git", ssh_pub, ssh_key, "")
     return None
+
+
+def _with_cli_credentials(remote_url: str) -> str:
+    """Embed token credentials into HTTPS remotes for git subprocess usage."""
+    token = os.environ.get("GIT_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token or not remote_url.startswith(("https://", "http://")):
+        return remote_url
+
+    parts = urlsplit(remote_url)
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = netloc.split("@", 1)[1]
+    auth_netloc = f"x-token:{quote(token, safe='')}@{netloc}"
+    return urlunsplit((parts.scheme, auth_netloc, parts.path, parts.query, parts.fragment))

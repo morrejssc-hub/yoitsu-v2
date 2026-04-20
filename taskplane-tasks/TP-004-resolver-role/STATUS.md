@@ -29,15 +29,15 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Unignore and commit resolver bundle files so Step 2 changes are reviewable
 
 ### Step 3: Role-specific git capability setup
-**Status:** 🟡 In Progress
+**Status:** ✅ Complete
 
 - [x] Add `"resolver"` to `_PUSH_ROLES`
 - [x] Implement resolver-specific `setup()`: fetch PR head, checkout existing branch
 - [x] Avoid matching `base_branch` as the resolver push branch
 - [x] Reset existing local resolver branches to `FETCH_HEAD` before checkout
 - [x] Push resolver branches with force-with-lease semantics after rebase
-- [ ] Route resolver force-push through coordinator credential handling instead of raw CLI auth
-- [ ] Move resolver prompt push responsibility from the agent to capability finalize
+- [x] Route resolver force-push through coordinator credential handling instead of raw CLI auth
+- [x] Move resolver prompt push responsibility from the agent to capability finalize
 
 ### Step 4: Add fetch/rebase helpers to git_ops.py
 **Status:** ⬜ Not Started
