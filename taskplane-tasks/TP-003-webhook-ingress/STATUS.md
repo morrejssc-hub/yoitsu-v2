@@ -52,6 +52,8 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 - [x] Add replay-safe `_handle_pr_event()` handling (log + emit live events only; resolver spawning deferred to Phase 4)
 - [x] Make `pr_merged` handling idempotent against existing task terminal states
 - [x] Add targeted Trenni tests for PR URL indexing and ingress webhook routing
+- [ ] Reapply `pr_merged` task completion during replay while suppressing live emissions
+- [ ] Support `git.pr_opened` PR URL fallback from `details.pr_url`
 
 ### Step 5: Create deployment quadlet
 **Status:** ⬜ Not Started
@@ -84,3 +86,4 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 | 2026-04-20 15:23 | Review R001 | code Step 3: APPROVE |
 | 2026-04-20 15:25 | Review R001 | plan Step 4: UNKNOWN |
 | 2026-04-20 15:27 | Review R001 | plan Step 4: APPROVE |
+| 2026-04-20 15:32 | Review R001 | code Step 4: UNKNOWN |
