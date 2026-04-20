@@ -429,6 +429,7 @@ def _stage_finalize(
     """
     logger.info(f"[{cfg.job_id}] FINALIZE: capability finalize + git push")
 
+    capability_events: list[EventSpec] = []
     if prepare_result.caps:
         cap_ctx = CapabilityContext(
             job_id=cfg.job_id,
@@ -446,9 +447,9 @@ def _stage_finalize(
         )
         emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "capabilities"})
         try:
-            events = run_capability_finalize(prepare_result.caps, cap_ctx)
+            capability_events = run_capability_finalize(prepare_result.caps, cap_ctx)
             # Emit all events returned by capabilities
-            for event in events:
+            for event in capability_events:
                 emitter.emit(event.type, event.data)
         except CapabilityError as exc:
             # Emit events from failed capability (including capability.failed)
@@ -475,6 +476,7 @@ def _stage_finalize(
     # Bundle is read-only — workspace push is a capability concern (see factorio-bundle/capabilities/git.py)
 
     if result.success:
+        pr_url = _extract_pr_url(capability_events)
         emitter.emit("coordinator.job.completed", {
             "job_id": cfg.job_id,
             "task_id": cfg.task_id,
@@ -482,7 +484,7 @@ def _stage_finalize(
             "summary": result.summary,
             "git_ref": result.git_ref,
             "published_refs": _build_published_refs(
-                prepare_result.bundle_sha, result.git_ref
+                prepare_result.bundle_sha, result.git_ref, pr_url=pr_url
             ),
         })
         logger.success(f"[{cfg.job_id}] coordinator.job.completed emitted")
@@ -663,13 +665,34 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
     return env
 
 
-def _build_published_refs(bundle_sha: str, git_ref: str) -> list[dict[str, str]]:
+def _build_published_refs(
+    bundle_sha: str,
+    git_ref: str,
+    *,
+    pr_url: str = "",
+) -> list[dict[str, str]]:
     refs = []
     if bundle_sha:
         refs.append({"name": "bundle_sha", "uri": f"git+bundle@{bundle_sha}"})
     if git_ref:
         refs.append({"name": "target_commit", "uri": f"git+target@{git_ref}"})
+    if pr_url:
+        refs.append({"name": "pull_request", "uri": pr_url})
     return refs
+
+
+def _extract_pr_url(events: list[EventSpec]) -> str:
+    for event in events:
+        if event.type != "coordinator.capability.completed":
+            continue
+        if event.data.get("name") == "git.pr_opened" and event.data.get("pr_url"):
+            return str(event.data["pr_url"])
+        details = event.data.get("details")
+        if isinstance(details, dict) and details.get("action") == "pr_opened":
+            pr_url = event.data.get("pr_url") or details.get("pr_url")
+            if pr_url:
+                return str(pr_url)
+    return ""
 
 
 def _run_post_success(

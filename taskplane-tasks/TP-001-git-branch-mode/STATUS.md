@@ -37,13 +37,13 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 - [x] Fail clearly when GitHub GraphQL returns an `errors` payload
 
 ### Step 4: Update coordinator main.py published_refs
-**Status:** 🟡 In Progress
+**Status:** ✅ Complete
 
-- [ ] Include PR URL in `published_refs` when available
-- [ ] Ensure `git.pr_opened` event data flows to job completion
+- [x] Include PR URL in `published_refs` when available
+- [x] Ensure `git.pr_opened` event data flows to job completion
 
 ### Step 5: Testing & Verification
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
 
 - [ ] Run `uv run pytest coordinator/tests -x -q`
 - [ ] Run `uv run pytest contracts/tests -x -q`
@@ -60,3 +60,4 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 | 2026-04-20 14:42 | Review R001 | plan Step 2: APPROVE |
 | 2026-04-20 14:47 | Review R001 | plan Step 3: UNKNOWN |
 | 2026-04-20 14:49 | Review R001 | plan Step 3: APPROVE |
+| 2026-04-20 14:52 | Review R001 | plan Step 4: APPROVE |
