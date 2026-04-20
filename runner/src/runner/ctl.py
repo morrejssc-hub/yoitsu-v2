@@ -35,8 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_submit = sub.add_parser("submit", help="Submit a task trigger")
     p_submit.add_argument("--bundle-url", required=True, metavar="URL",
                           help="Bundle git repository URL")
-    p_submit.add_argument("--target-repo", default="", metavar="URL",
-                          help="Target git repository URL (defaults to bundle-url)")
+    p_submit.add_argument("--workspace-repo", default="", metavar="URL",
+                          help="Workspace git repository URL (defaults to bundle-url)")
     p_submit.add_argument("--goal", required=True, metavar="TEXT",
                           help="Goal description")
     p_submit.add_argument("--role", default="worker", metavar="NAME",
@@ -98,7 +98,7 @@ def cmd_submit(args: argparse.Namespace, client: PasloeClient) -> int:
     print(f"  task_id  : {task_id}")
     print(f"  event_id : {event_id}")
     print(f"  bundle   : {args.bundle_url}")
-    print(f"  target   : {workspace_repo}")
+    print(f"  workspace: {workspace_repo}")
     print(f"  role     : {args.role}")
     print(f"\nTrack status with:")
     print(f"  yoitsu status --task-id {task_id}")

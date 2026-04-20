@@ -93,7 +93,7 @@ GOAL="使用 scripts/query_game_state.lua 获取游戏状态概览，包括实�
 
 uv run yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
-    --target-repo "$WORKSPACE_REPO" \
+    --workspace-repo "$WORKSPACE_REPO" \
     --goal "$GOAL" \
     --role worker \
     --task-id "$TASK_ID"
