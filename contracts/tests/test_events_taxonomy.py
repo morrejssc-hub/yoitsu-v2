@@ -315,7 +315,7 @@ class TestAgentJobRequestedData:
     def test_single_job(self):
         d = ev.AgentJobRequestedData(
             job_id="j1",
-            jobs=[ev.JobRequest(role="worker", sub_goal="implement")],
+            jobs=[ev.JobDescriptor(role="worker", sub_goal="implement")],
         )
         payload = ev.event_data(d)
         assert len(payload["jobs"]) == 1
@@ -325,13 +325,89 @@ class TestAgentJobRequestedData:
         d = ev.AgentJobRequestedData(
             job_id="j1",
             jobs=[
-                ev.JobRequest(role="worker"),
-                ev.JobRequest(role="worker"),
-                ev.JobRequest(role="evaluator", after=["worker"]),
+                ev.JobDescriptor(role="worker"),
+                ev.JobDescriptor(role="worker"),
+                ev.JobDescriptor(role="evaluator", after=["worker"]),
             ],
         )
         payload = ev.event_data(d)
         assert payload["jobs"][2]["after"] == ["worker"]
+
+    def test_condition_default_immediate(self):
+        d = ev.AgentJobRequestedData(
+            job_id="j1",
+            jobs=[ev.JobDescriptor(role="worker")],
+        )
+        assert d.jobs[0].condition == "immediate"
+
+    def test_condition_all_terminal(self):
+        d = ev.AgentJobRequestedData(
+            job_id="j1",
+            jobs=[ev.JobDescriptor(
+                role="planner",
+                after=["w1", "w2"],
+                condition="all_terminal",
+            )],
+        )
+        assert d.jobs[0].condition == "all_terminal"
+
+    def test_condition_any_failed(self):
+        d = ev.AgentJobRequestedData(
+            job_id="j1",
+            jobs=[ev.JobDescriptor(
+                role="fallback",
+                after=["primary"],
+                condition="any_failed",
+            )],
+        )
+        assert d.jobs[0].condition == "any_failed"
+
+    def test_legacy_single_job_auto_wrap(self):
+        """Old format without 'jobs' key but with 'role' should be auto-wrapped."""
+        d = ev.AgentJobRequestedData.model_validate({
+            "job_id": "j1",
+            "role": "worker",
+            "sub_goal": "do something",
+        })
+        assert len(d.jobs) == 1
+        assert d.jobs[0].role == "worker"
+        assert d.jobs[0].sub_goal == "do something"
+        assert d.jobs[0].condition == "immediate"
+
+    def test_legacy_format_with_after(self):
+        """Legacy format with after should also be wrapped."""
+        d = ev.AgentJobRequestedData.model_validate({
+            "job_id": "j1",
+            "role": "planner",
+            "after": ["w1"],
+        })
+        assert len(d.jobs) == 1
+        assert d.jobs[0].after == ["w1"]
+        assert d.jobs[0].condition == "immediate"
+
+    def test_legacy_format_preserves_condition(self):
+        """Legacy format with condition should NOT be downgraded to immediate."""
+        d = ev.AgentJobRequestedData.model_validate({
+            "job_id": "j1",
+            "role": "worker",
+            "condition": "any_failed",
+            "after": ["w1"],
+        })
+        assert len(d.jobs) == 1
+        assert d.jobs[0].condition == "any_failed"
+        assert d.jobs[0].after == ["w1"]
+
+
+class TestJobDescriptorBackwardCompat:
+    """JobRequest should remain importable as alias for JobDescriptor."""
+
+    def test_job_request_is_alias(self):
+        assert ev.JobRequest is ev.JobDescriptor
+
+    def test_job_request_constructable(self):
+        j = ev.JobRequest(role="worker", condition="all_terminal")
+        assert j.role == "worker"
+        assert j.condition == "all_terminal"
 
 
 class TestAgentTaskRequestedData:
@@ -374,7 +450,7 @@ class TestLegacyAliases:
 # ===========================================================================
 
 class TestSpawnModelsReplaced:
-    """Old SpawnTask / SpawnRequestData should be removed; new JobRequest / TaskRequest used."""
+    """Old SpawnTask / SpawnRequestData should be removed; new JobDescriptor / TaskRequest used."""
 
     def test_no_spawn_request_data(self):
         assert not hasattr(ev, "SpawnRequestData")
@@ -382,7 +458,10 @@ class TestSpawnModelsReplaced:
     def test_no_spawn_task(self):
         assert not hasattr(ev, "SpawnTask")
 
-    def test_job_request_exists(self):
+    def test_job_descriptor_exists(self):
+        assert hasattr(ev, "JobDescriptor")
+
+    def test_job_request_alias_exists(self):
         assert hasattr(ev, "JobRequest")
 
     def test_task_request_exists(self):

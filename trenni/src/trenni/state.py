@@ -23,12 +23,15 @@ class JobState:
     target_repo: str
     goal: str
     pod_id: str | None = None
-    status: Literal["pending", "active", "completed", "failed", "indeterminate"] = "pending"
+    status: Literal["pending", "active", "completed", "failed", "indeterminate", "waiting", "rejected"] = "pending"
     cause: str | None = None   # "supervisor" | "finalize" | "agent"
     bundle_sha: str | None = None
     # In-batch dependency: list of sibling job_ids or roles this job waits for.
     # Used by Supervisor to enforce launch ordering within agent.job.requested batches.
     after: list[str] = field(default_factory=list)
+    # Scheduling condition from the spawn descriptor.
+    # "immediate" → queue at spawn time; others wait in Orchestrator pending set.
+    condition: str = "immediate"
     # Wall-clock timestamp (time.time()) when the job entered the ready queue.
     # Persisted in supervisor.job.queued payload so replay restores the original value.
     # Used to compute wait_ms on dequeued events for scheduling latency metrics (§3.3).
@@ -326,7 +329,7 @@ def _check_task_completion(state: TrenniState, task_id: str) -> None:
     }
     if not terminal_statuses:
         return
-    non_terminal = terminal_statuses - {"completed", "failed"}
+    non_terminal = terminal_statuses - {"completed", "failed", "rejected"}
     if non_terminal:
         return
     if "failed" in terminal_statuses:
@@ -410,6 +413,7 @@ def add_job_to_state(
     target_repo: str,
     goal: str,
     after: list[str] | None = None,
+    condition: str = "immediate",
 ) -> JobState:
     """Create and register a new pending Job in state."""
     existing = state.jobs.get(job_id)
@@ -426,6 +430,7 @@ def add_job_to_state(
         target_repo=target_repo,
         goal=goal,
         after=after or [],
+        condition=condition,
         _queued_at=time.time(),
     )
     state.jobs[job_id] = job
