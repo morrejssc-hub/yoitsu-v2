@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, get_type_hints
 
-from pydantic import BaseModel, Field as PydanticField
+from pydantic import BaseModel, Field as PydanticField, ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +52,21 @@ class BundleObservation(BaseModel):
     model_config = {"extra": "ignore"}
 
 
+class BundleRoles(BaseModel):
+    """Role declarations in bundle.yaml.
+
+    names:      list of role identifiers defined by this bundle (e.g. ["worker", "reviewer"]).
+    default_entry:  role name used when an external trigger creates a task without
+                    specifying a role — serves as the entry point.
+    default_exit:   role name whose job determines the task's terminal state.
+    """
+    names: list[str] = []
+    default_entry: str
+    default_exit: str
+
+    model_config = {"extra": "ignore"}
+
+
 class BundleYaml(BaseModel):
     name: str
     description: str = ""
@@ -59,19 +74,35 @@ class BundleYaml(BaseModel):
     environment: BundleEnvironment = PydanticField(default_factory=BundleEnvironment)
     scheduling: BundleScheduling = PydanticField(default_factory=BundleScheduling)
     observation: BundleObservation = PydanticField(default_factory=BundleObservation)
+    roles: BundleRoles | None = None
 
     model_config = {"extra": "ignore"}
 
 
 def load_bundle_yaml(bundle_path: Path) -> BundleYaml:
-    """Load and validate bundle.yaml from a bundle directory."""
+    """Load and validate bundle.yaml from a bundle directory.
+
+    - If bundle.yaml does not exist, returns a minimal BundleYaml with roles=None.
+    - If bundle.yaml exists but the ``roles`` section is missing / malformed,
+      pydantic.ValidationError is caught and roles is set to None so the rest
+      of the bundle can still load.
+    - ValidationErrors on any field *other* than ``roles`` are re-raised.
+    """
     import yaml  # pyyaml; deferred so bundles without yaml still work
     yaml_path = bundle_path / "bundle.yaml"
     if not yaml_path.exists():
         return BundleYaml(name=bundle_path.name)
     with open(yaml_path) as f:
         raw = yaml.safe_load(f) or {}
-    return BundleYaml.model_validate(raw)
+    try:
+        return BundleYaml.model_validate(raw)
+    except ValidationError as exc:
+        # If the error is solely about the ``roles`` field, strip it and retry.
+        _roles_locs = {("roles",), ("roles", "default_entry"), ("roles", "default_exit"), ("roles", "names")}
+        if any(e["loc"] in _roles_locs for e in exc.errors()):
+            raw.pop("roles", None)
+            return BundleYaml.model_validate(raw)
+        raise
 
 
 # ---------------------------------------------------------------------------
