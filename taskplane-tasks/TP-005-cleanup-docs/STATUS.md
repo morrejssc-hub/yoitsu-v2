@@ -20,9 +20,9 @@ Cleanup and documentation after branch+PR migration.
 ### Step 2: Remove `_PUSH_ROLES` concept
 **Status:** ⬜ Not Started
 
-- [ ] Remove `_PUSH_ROLES` tuple from git.py
-- [ ] Remove role-based push skip logic
-- [ ] All roles push to own branch
+- [x] Remove `_PUSH_ROLES` tuple from git.py
+- [x] Remove role-based push skip logic
+- [x] All roles push to own branch
 
 ### Step 3: Update TODO.md
 **Status:** ⬜ Not Started

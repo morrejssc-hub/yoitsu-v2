@@ -17,12 +17,6 @@ from yoitsu_contracts.capability import CapabilityContext, CapabilityResult, Eve
 
 logger = logging.getLogger(__name__)
 
-
-class GitCapabilityConfig:
-    """Configuration for git capability."""
-    push_roles = ("worker", "architect")
-
-
 def setup(ctx: CapabilityContext) -> CapabilityResult:
     """Clone target repo."""
     events: list[EventSpec] = []
@@ -61,27 +55,10 @@ def setup(ctx: CapabilityContext) -> CapabilityResult:
 
 
 def finalize(ctx: CapabilityContext) -> CapabilityResult:
-    """Push target changes if role permits."""
+    """Push target changes and open a PR from the job branch."""
     events: list[EventSpec] = []
 
     if not ctx.workspace_path or not ctx.workspace_repo:
-        return CapabilityResult(ok=True, events=events)
-
-    config = GitCapabilityConfig()
-    if ctx.role not in config.push_roles:
-        events.append(EventSpec(
-            type="coordinator.capability.completed",
-            data={
-                "job_id": ctx.job_id,
-                "name": "git",
-                "phase": "finalize",
-                "details": {
-                    "skipped": True,
-                    "reason": f"role {ctx.role!r} not in push_roles",
-                    "role": ctx.role,
-                },
-            },
-        ))
         return CapabilityResult(ok=True, events=events)
 
     branch_name = f"job/{ctx.job_id}"

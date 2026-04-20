@@ -180,9 +180,10 @@ def test_git_finalize_pushes_for_architect_role(monkeypatch: pytest.MonkeyPatch)
     assert evt.data["details"]["branch"] == "job/job-123"
 
 
-def test_git_finalize_skips_push_for_reviewer_role() -> None:
-    """finalize should skip push for reviewer role."""
+def test_git_finalize_pushes_for_reviewer_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """finalize should also push for reviewer role now that each job uses its own branch."""
     git = _load_git_fixture()
+    monkeypatch.setattr(git, "create_pull_request", _pr_stub)
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
@@ -195,14 +196,14 @@ def test_git_finalize_skips_push_for_reviewer_role() -> None:
 
     result = git.finalize(ctx)
     assert result.ok is True
-    assert len(result.events) == 1
-    evt = result.events[0]
-    # push_skipped is expressed via details.skipped, not a separate event type
-    assert evt.type == "coordinator.capability.completed"
-    assert evt.data["name"] == "git"
-    assert evt.data["phase"] == "finalize"
-    assert evt.data["details"]["skipped"] is True
-    assert "role" in evt.data["details"]["reason"]
+    assert len(result.events) == 2
+    push_evt, pr_evt = result.events
+    assert push_evt.type == "coordinator.capability.completed"
+    assert push_evt.data["name"] == "git"
+    assert push_evt.data["phase"] == "finalize"
+    assert push_evt.data["details"]["action"] == "pushed"
+    assert push_evt.data["details"]["branch"] == "job/job-123"
+    assert pr_evt.data["name"] == "git.pr_opened"
 
 
 def test_git_finalize_no_workspace_path() -> None:
