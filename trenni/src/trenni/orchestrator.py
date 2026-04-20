@@ -42,6 +42,8 @@ class Orchestrator:
         self._pod_exit_times: dict[str, tuple[float, int]] = {}
         # bundle_url → BundleObservation config cache
         self._bundle_observation_config: dict[str, dict] = {}
+        # bundle_url → roles dict cache (default_entry, default_exit)
+        self._bundle_roles_cache: dict[str, dict[str, str]] = {}
         # Events queued for ControlPlane to emit to Pasloe
         self._pending_emissions: list[tuple[str, dict]] = []
         # Set to True during replay to suppress all Pasloe emissions
@@ -496,7 +498,13 @@ class Orchestrator:
         target_repo = data.get("target_repo") or bundle_url
         goal = data.get("goal", "")
         role = data.get("role", "worker")
-        default_exit_role = data.get("default_exit_role") or data.get("role", "worker")
+        # Prefer trigger-supplied exit role; fall back to bundle.yaml roles.default_exit;
+        # last resort is the trigger role (single-role bundles where entry == exit).
+        default_exit_role = (
+            data.get("default_exit_role")
+            or (bundle_url and self._get_bundle_default_exit(bundle_url))
+            or role
+        )
 
         if task_id not in self._emitted_task_events:
             # Ensure task exists (apply() creates it in normal flow;
@@ -767,8 +775,8 @@ class Orchestrator:
             elif condition == "all_completed":
                 if all(s == "completed" for s in dep_statuses):
                     released.append(job_id)
-                elif any(s == "failed" for s in dep_statuses):
-                    # Impossible: a failed dep means all_completed can never be true
+                elif any(s in ("failed", "rejected") for s in dep_statuses):
+                    # Impossible: a failed/rejected dep means all_completed can never be true
                     rejected.append(job_id)
             elif condition == "all_terminal":
                 if all(s in ("completed", "failed", "rejected") for s in dep_statuses):
@@ -776,8 +784,8 @@ class Orchestrator:
             elif condition == "any_failed":
                 if any(s == "failed" for s in dep_statuses):
                     released.append(job_id)
-                elif all(s == "completed" for s in dep_statuses):
-                    # Impossible: all deps completed with no failures
+                elif all(s in ("completed", "rejected") for s in dep_statuses):
+                    # Impossible: all deps completed or rejected with no failures
                     rejected.append(job_id)
 
         for job_id in released:
@@ -886,6 +894,37 @@ class Orchestrator:
             "cooldown_seconds": default_cooldown,
         }
         return default_accumulate, default_cooldown
+
+    def _get_bundle_default_exit(self, bundle_url: str) -> str | None:
+        """Return bundle.yaml roles.default_exit for the given bundle, or None on miss."""
+        if bundle_url in self._bundle_roles_cache:
+            return self._bundle_roles_cache[bundle_url].get("default_exit")
+
+        import urllib.request
+        import yaml
+
+        raw_url = None
+        if bundle_url.startswith("https://github.com/"):
+            parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
+            if len(parts) >= 2:
+                org, repo = parts[0], parts[1]
+                raw_url = f"https://raw.githubusercontent.com/{org}/{repo}/main/bundle.yaml"
+
+        if raw_url:
+            try:
+                req = urllib.request.Request(raw_url)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw = yaml.safe_load(resp.read()) or {}
+                roles = raw.get("roles") or {}
+                self._bundle_roles_cache[bundle_url] = {
+                    "default_entry": roles.get("default_entry", ""),
+                    "default_exit": roles.get("default_exit", ""),
+                }
+                return self._bundle_roles_cache[bundle_url].get("default_exit") or None
+            except Exception as exc:
+                logger.warning(f"Could not fetch bundle.yaml roles from {raw_url}: {exc}")
+
+        return None
 
     def _check_observation_threshold(self, data: dict) -> None:
         job_id = data.get("job_id", "")
