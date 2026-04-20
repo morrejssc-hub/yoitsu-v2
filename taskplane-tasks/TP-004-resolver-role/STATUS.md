@@ -11,7 +11,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 ### Step 1: Add roles section to bundle.yaml
 **Status:** ✅ Complete
 **Iteration:** 1
-**Current Step:** Step 3: Role-specific git capability setup
+**Current Step:** Step 4: Add fetch/rebase helpers to git_ops.py
 **Last Updated:** 2026-04-20
 
 - [x] Add `roles.names` with [worker, optimizer, implementer, resolver]
@@ -40,10 +40,10 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Move resolver prompt push responsibility from the agent to capability finalize
 
 ### Step 4: Add fetch/rebase helpers to git_ops.py
-**Status:** ⬜ Not Started
+**Status:** ✅ Complete
 
-- [ ] Implement `git_fetch_pr()`
-- [ ] Implement `git_rebase_onto()` using subprocess
+- [x] Implement `git_fetch_pr()`
+- [x] Implement `git_rebase_onto()` using subprocess
 
 ### Step 5: Extend orchestrator to spawn resolver jobs
 **Status:** ⬜ Not Started
@@ -79,3 +79,4 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 | 2026-04-20 16:14 | Review R001 | code Step 3: UNKNOWN |
 | 2026-04-20 16:17 | Review R001 | code Step 3: UNKNOWN |
 | 2026-04-20 16:20 | Review R001 | code Step 3: UNKNOWN |
+| 2026-04-20 16:23 | Review R001 | code Step 3: UNKNOWN |

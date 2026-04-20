@@ -83,6 +83,44 @@ def git_push(
         raise
 
 
+def git_fetch_pr(repo_path: Path, pr_number: int) -> None:
+    """Fetch a pull request head into FETCH_HEAD."""
+    try:
+        subprocess.run(
+            ["git", "fetch", "origin", f"pull/{pr_number}/head"],
+            cwd=repo_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        logger.info(f"Fetched PR #{pr_number} into FETCH_HEAD")
+    except subprocess.CalledProcessError as exc:
+        message = exc.stderr.strip() or exc.stdout.strip() or str(exc)
+        logger.error(f"PR fetch failed: {message}")
+        raise RuntimeError(message) from exc
+
+
+def git_rebase_onto(repo_path: Path, onto: str = "origin/main") -> bool:
+    """Rebase the current branch onto the given ref. Returns False on conflict."""
+    try:
+        subprocess.run(
+            ["git", "rebase", onto],
+            cwd=repo_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        logger.info(f"Rebased current branch onto {onto}")
+        return True
+    except subprocess.CalledProcessError as exc:
+        message = exc.stderr.strip() or exc.stdout.strip() or str(exc)
+        if "conflict" in message.lower() or "could not apply" in message.lower():
+            logger.warning(f"Rebase onto {onto} reported conflicts: {message}")
+            return False
+        logger.error(f"Rebase onto {onto} failed: {message}")
+        raise RuntimeError(message) from exc
+
+
 def git_checkout_work_branch(repo_path: Path, job_id: str) -> str:
     """Create and checkout job/<job_id> branch. Returns branch name."""
     repo = pygit2.Repository(str(repo_path))
