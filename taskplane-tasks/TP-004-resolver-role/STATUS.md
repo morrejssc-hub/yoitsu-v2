@@ -35,7 +35,9 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Implement resolver-specific `setup()`: fetch PR head, checkout existing branch
 - [x] Avoid matching `base_branch` as the resolver push branch
 - [x] Reset existing local resolver branches to `FETCH_HEAD` before checkout
-- [ ] Push resolver branches with force-with-lease semantics after rebase
+- [x] Push resolver branches with force-with-lease semantics after rebase
+- [ ] Route resolver force-push through coordinator credential handling instead of raw CLI auth
+- [ ] Move resolver prompt push responsibility from the agent to capability finalize
 
 ### Step 4: Add fetch/rebase helpers to git_ops.py
 **Status:** ⬜ Not Started
@@ -65,6 +67,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 | 2 | `factorio-bundle/` is a nested standalone git repo; resolver prompt/role changes were committed there at `ebf5fc2`, but outer-repo code review only inspects the parent repo diff. | Step 2 implementation exists, but Step 2 code review cannot validate nested-repo file diffs from the parent repo. |
 | 3 | Resolver branch discovery must not infer `main` from `base_branch=main`, and local retry branches must be reset to the freshly fetched PR head. | Added Step 3 revision items from code review. |
 | 3 | Resolver finalize must use force-with-lease semantics because successful rebases rewrite PR branch history. | Added a Step 3 revision item for the resolver push path. |
+| 3 | Resolver publishing must stay in the coordinator credential path; agent containers do not receive git auth for HTTPS pushes. | Added Step 3 revision items for finalize auth and prompt contract. |
 
 | 2026-04-20 15:52 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 15:54 | Review R001 | plan Step 2: UNKNOWN |
@@ -75,3 +78,4 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 | 2026-04-20 16:08 | Review R001 | plan Step 3: APPROVE |
 | 2026-04-20 16:14 | Review R001 | code Step 3: UNKNOWN |
 | 2026-04-20 16:17 | Review R001 | code Step 3: UNKNOWN |
+| 2026-04-20 16:20 | Review R001 | code Step 3: UNKNOWN |
