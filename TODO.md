@@ -137,3 +137,32 @@ Pipeline 已移除 `require_commit` 硬 gate —— agent clean stop 即 job 成
 
 - prompt 里要求 implementer 完成前 `cat` + `git log` 自验证（已是现状）；
 - 下游 worker 的失败事件里带上"读不到预期文件"的具体原因，便于事后定位。
+
+---
+
+## 7. Coordinator `_stage_finalize` 重复 push 导致 non-fast-forward 错误
+
+**动机**
+
+演化冒烟测试中发现：runner 侧的内置 finalization（`_try_git_commit`）已在 agent 执行后将 workspace 变更 push 到 target_repo；但 coordinator 的 `_stage_finalize`（`main.py:477`）随后又对 `bundle_repo` 调用一次 `git_push`。
+
+当 `bundle_url == target_repo`（smoke test 默认配置）时，两次 push 指向同一 remote：
+- 第一次（runner）：成功，remote SHA 前进；
+- 第二次（coordinator finalize）：失败，本地 clone 落后 → `_pygit2.GitError: cannot push because a reference that you are trying to update on the remote contains commits that are not present locally`
+
+同时，与 implementer 并发运行的 worker 也在 finalize 时推送旧 SHA，同样触发此错误，导致 coordinator.job.failed。实际演化结果（SHA 变更）不受影响，但日志里出现误导性的 job failure，且 Trenni 的 task.failed 事件可能影响后续 observation 计数。
+
+**暂缓原因**
+
+- 当前 coordinator finalize 里这次 push 的意图不完全明确（可能是为 worker 推 observations/artifacts，也可能是历史遗留）；需先确认它的语义再决定删除还是改为 fetch-rebase-push；
+- 已知 smoke test 依然 pass，演化功能正确，紧急度低；
+
+**重新考虑触发**
+
+- coordinator.job.failed 导致 Trenni 误判 task 失败并触发非预期重试；
+- 或引入真正的 artifact push 需求，届时统一设计 finalize push 路径。
+
+**当前如何不被绊倒**
+
+- Trenni 侧 `orchestrator.task.failed` 已由真实的 job 失败决定，目前 implementer 的 push 成功（git.pushed 事件正常），coordinator.job.failed 只影响 task 状态标记；
+- 监控 `coordinator.job.failed` 事件的 `stage: finalize` 字段可快速区分此类误报。

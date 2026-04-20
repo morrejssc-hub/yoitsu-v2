@@ -109,7 +109,7 @@ echo ">>> Initial bundle HEAD: $INITIAL_SHA"
 # --- Step 1: accumulate observations via worker jobs -----------------------
 echo ""
 echo "=== Step 1: Running $WORKER_COUNT worker jobs to accumulate observations ==="
-GOAL="查询 Factorio 服务器当前游戏 tick 数并打印最近资源点"
+GOAL="统计工厂各类型实体（插入机、传送带、采矿机）的数量，计算当前研究进度百分比，并将结果汇总输出"
 
 for i in $(seq 1 "$WORKER_COUNT"); do
     TASK_ID="evolve-worker-$i-$(date +%s)"
@@ -170,7 +170,7 @@ VERIFY_TASK="evolve-verify-$(date +%s)"
 uv run yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
     --target-repo "$TARGET_REPO" \
-    --goal "使用 scripts 目录中的 Lua 脚本查询游戏状态" \
+    --goal "使用 scripts 目录中的 Lua 脚本统计工厂实体数量并汇报研究进度" \
     --role worker \
     --task-id "$VERIFY_TASK"
 wait_for_job "$VERIFY_TASK" "$JOB_POLL_SECONDS" || true

@@ -89,7 +89,7 @@ fi
 # Submit test job
 echo ">>> Submitting factorio-bundle test job..."
 TASK_ID="factorio-smoke-$(date +%s)"
-GOAL="查询 Factorio 服务器当前游戏 tick 数"
+GOAL="使用 scripts/query_game_state.lua 获取游戏状态概览，包括实体总数、资源矿点分布和阵营研究进度"
 
 uv run yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
