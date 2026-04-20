@@ -116,3 +116,30 @@ async def health() -> dict[str, str]:
 @app.get("/pod")
 async def get_pod_status(pod_id: str = Depends(require_pod)) -> dict:
     return {"pod_id": pod_id, "state": "running"}
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle control (operator-facing, no pod token required)
+# ---------------------------------------------------------------------------
+
+@app.post("/lifecycle/pause")
+async def lifecycle_pause(reason: str = "manual_pause") -> dict:
+    if _control_plane is None:
+        raise HTTPException(503, "ControlPlane not initialized")
+    _control_plane.pause(reason=reason)
+    return {"paused": True, "reason": reason}
+
+
+@app.post("/lifecycle/resume")
+async def lifecycle_resume(reason: str = "manual_resume") -> dict:
+    if _control_plane is None:
+        raise HTTPException(503, "ControlPlane not initialized")
+    _control_plane.resume(reason=reason)
+    return {"paused": False, "reason": reason}
+
+
+@app.get("/lifecycle/status")
+async def lifecycle_status() -> dict:
+    if _control_plane is None:
+        raise HTTPException(503, "ControlPlane not initialized")
+    return {"paused": _control_plane.is_paused}

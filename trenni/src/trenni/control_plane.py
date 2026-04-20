@@ -7,12 +7,13 @@ and writing to Pasloe. Orchestrator never imports or calls Pasloe directly.
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 from loguru import logger
 
 from yoitsu_contracts.client import PasloeClient
-from yoitsu_contracts.events import EventTypes
+from yoitsu_contracts.events import EventTypes, TrenniControlPlaneData, event_data
 
 from trenni.settings import TrenniSettings
 from trenni.orchestrator import Orchestrator
@@ -25,6 +26,40 @@ class ControlPlane:
         self._tm = orchestrator
         self._last_checkpoint_ts: float = 0.0
         self._last_watchdog_ts: float = 0.0
+        self._paused = threading.Event()  # set = paused, clear = running
+
+    # ------------------------------------------------------------------
+    # Lifecycle control — called from API thread
+    # ------------------------------------------------------------------
+
+    @property
+    def is_paused(self) -> bool:
+        return self._paused.is_set()
+
+    def pause(self, reason: str = "manual_pause") -> None:
+        if self._paused.is_set():
+            return
+        self._paused.set()
+        logger.info(f"ControlPlane paused: {reason}")
+        self._emit_lifecycle(EventTypes.TRENNI_CONTROL_PLANE_PAUSED, reason=reason)
+
+    def resume(self, reason: str = "manual_resume") -> None:
+        if not self._paused.is_set():
+            return
+        self._paused.clear()
+        logger.info(f"ControlPlane resumed: {reason}")
+        self._emit_lifecycle(EventTypes.TRENNI_CONTROL_PLANE_RESUMED, reason=reason)
+
+    def _emit_lifecycle(self, event_type: str, reason: str = "") -> None:
+        state = self._tm.state
+        try:
+            self._pasloe.append_event(event_type, data=event_data(TrenniControlPlaneData(
+                reason=reason,
+                tasks_known=len(state.tasks),
+                jobs_known=len(state.jobs),
+            )))
+        except Exception as exc:
+            logger.warning(f"Failed to emit {event_type}: {exc}")
 
     # ------------------------------------------------------------------
     # Public API
@@ -152,9 +187,10 @@ class ControlPlane:
         self._tm.process_events(events)
         self._drain()
 
-        # Launch any jobs Orchestrator decided to start
-        self._tm.launch_ready_jobs()
-        self._drain()
+        # Launch any jobs Orchestrator decided to start (skipped when paused)
+        if not self._paused.is_set():
+            self._tm.launch_ready_jobs()
+            self._drain()
 
         # Backfill: query Pasloe for late-arriving terminal events
         self._backfill()
