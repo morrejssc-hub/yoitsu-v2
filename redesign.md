@@ -615,23 +615,7 @@ factorio-bundle (git repo)
 
 **并发 Job 的临时分支**：多个 Job 并发工作同一 bundle 时，各 Job 在 `job/<job_id>` 临时分支上 commit，由 implementer 或人类 review 后合并到 main（PR 模式）。main 始终是唯一的长期分支，临时分支合并后删除。
 
-### 5.5 Branch + PR lifecycle
-
-在 branch+PR 模式下，每个 Job 的 git 生命周期固定为：
-
-1. **setup**：Coordinator / git capability 检出或创建 `job/<job_id>` 工作分支，Agent 只在该分支上提交变更。
-2. **finalize push**：Job 结束后把 `refs/heads/job/<job_id>` push 到远端；不同 Job 各自拥有独立 head branch，不再直接写 `main`。
-3. **PR creation**：git capability 为该 head branch 打开指向 `main` 的 PR；PR URL 会进入 `published_refs`，供上层调度与审计引用。
-4. **auto-merge / review**：短期内可由 GitHub auto-merge 或人工 review 合并；长期目标是把 review / policy 决策下沉到专门角色而不是硬编码在 capability 中。
-5. **cleanup**：PR 合并后删除 `job/<job_id>` 分支，保持仓库只有 `main` 作为长期分支。
-
-**命名约定**：工作分支统一命名为 `job/<job_id>`。`job_id` 是全局唯一的调度实体 ID，因此天然适合作为临时分支名与 PR head ref。
-
-**Webhook 事件回流（Phase 3）**：PR open / synchronize / merge 等 GitHub webhook 不直接驱动 Coordinator，而是先进入独立的 Ingress Adapter，再写入 Pasloe `ingress_events`，最终投递成 `trigger.external.received` 或其他领域事件，由 Trenni 消费并决定是否继续调度后续 Job。
-
-**Resolver 角色（Phase 4）**：当 PR 因 merge conflict、required checks 或 review 决策而无法自动落地时，调度器可以生成 resolver Job。resolver 负责在自己的 `job/<job_id>` 分支上处理冲突、补充修复或重提 PR，把"失败的自动合并"转换成显式的可审查工作项。
-
-### 5.6 可演化点
+### 5.5 可演化点
 
 Bundle 中以下目录是显式的可演化点——Agent 可通过 implementer Job 修改这些文件，通过 git commit 沉淀：
 
