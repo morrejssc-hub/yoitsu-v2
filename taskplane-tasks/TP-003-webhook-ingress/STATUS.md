@@ -59,6 +59,8 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 **Status:** 🟨 In Progress
 
 - [x] Create `deploy/quadlet/yoitsu-v2-ingress.container`
+- [ ] Make ingress quadlet reach Pasloe with the project's localhost deployment convention
+- [ ] Restore ingress request safeguards required by Step 1 after simplification
 
 ### Step 6: Testing & Verification
 **Status:** ⬜ Not Started
@@ -94,3 +96,5 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 | 2026-04-20 15:37 | ⚠️ Steering | Supervisor directive: ABORT immediately. The implementation is over-engineered and taking too long. You are being terminated to restart with a simpler approach. |
 | 2026-04-20 15:37 | Worker iter 1 | done in 2254s, tools: 164 |
 | 2026-04-20 15:37 | Step 5 started | Create deployment quadlet |
+| 2026-04-20 16:00 | Review R001 | code Step 5: REVISE |
+| 2026-04-20 15:40 | Review R001 | code Step 5: UNKNOWN |
