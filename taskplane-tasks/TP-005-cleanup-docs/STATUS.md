@@ -33,7 +33,7 @@ Cleanup and documentation after branch+PR migration.
 ### Step 4: Update redesign.md
 **Status:** ⬜ Not Started
 
-- [ ] Add "Branch + PR lifecycle" section
+- [x] Add "Branch + PR lifecycle" section
 
 ### Step 5: Testing & Verification
 **Status:** ⬜ Not Started
