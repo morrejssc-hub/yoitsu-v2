@@ -40,7 +40,7 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 - [x] Add `ingress.github.received` and `orchestrator.pr.updated` event type constants
 - [x] Add typed payload models for ingress PR notifications and orchestrator PR updates
 - [x] Update ingress to consume shared event type constants from contracts
-- [ ] Add contracts tests for the new ingress/orchestrator PR event schema
+- [x] Add contracts tests for the new ingress/orchestrator PR event schema
 
 ### Step 4: Extend trenni JobState and orchestrator
 **Status:** ⬜ Not Started
