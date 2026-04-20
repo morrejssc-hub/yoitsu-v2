@@ -473,8 +473,7 @@ class Orchestrator:
             self._handle_trigger(event)
 
         elif event_type == EventTypes.INGRESS_GITHUB_RECEIVED:
-            if not replay:
-                self._handle_pr_event(event)
+            self._handle_pr_event(event, replay=replay)
 
         elif event_type == "agent.job.requested":
             self._handle_job_requested(event)
@@ -519,27 +518,33 @@ class Orchestrator:
         if job and job.pr_url:
             self._pr_url_index[job.pr_url] = job_id
 
-    def _handle_pr_event(self, event: dict) -> None:
+    def _handle_pr_event(self, event: dict, *, replay: bool) -> None:
         data, _ = self._event_payload(event)
         pr_url = str(data.get("pr_url") or "")
         if not pr_url:
-            logger.info("Ignoring PR webhook without pr_url")
+            if not replay:
+                logger.info("Ignoring PR webhook without pr_url")
             return
 
         job_id = self._pr_url_index.get(pr_url, "")
         if not job_id:
-            logger.info("Ignoring PR webhook without matching job", pr_url=pr_url)
+            if not replay:
+                logger.info("Ignoring PR webhook without matching job", pr_url=pr_url)
             return
 
         job = self.state.jobs.get(job_id)
         if job is None:
-            logger.info("Ignoring PR webhook for unknown job", job_id=job_id, pr_url=pr_url)
+            if not replay:
+                logger.info("Ignoring PR webhook for unknown job", job_id=job_id, pr_url=pr_url)
             return
 
         kind = str(data.get("kind") or "")
         task = self.state.tasks.get(job.task_id)
         if kind == "pr_merged" and task is not None and task.status not in ("completed", "failed"):
             task.status = "completed"
+
+        if replay:
+            return
 
         self._emit(EventTypes.ORCHESTRATOR_PR_UPDATED, event_data(OrchestratorPrUpdatedData(
             job_id=job_id,

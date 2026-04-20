@@ -243,6 +243,10 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
         case "coordinator.capability.completed":
             job_id = data.get("job_id", "")
             task_id = data.get("task_id", "")
+            details = data.get("details") or {}
+            pr_url = data.get("pr_url") or ""
+            if isinstance(details, dict) and details.get("action") == "pr_opened":
+                pr_url = pr_url or details.get("pr_url") or ""
             if job_id and data.get("name") == "git.pr_opened":
                 job = _ensure_job(
                     state,
@@ -253,7 +257,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                     workspace_repo="",
                     goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
                 )
-                job.pr_url = str(data.get("pr_url") or "")
+                job.pr_url = str(pr_url)
 
         case "agent.job.completed":
             job_id = data.get("job_id", "")

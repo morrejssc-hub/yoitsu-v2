@@ -49,6 +49,40 @@ def test_apply_records_pr_url_from_git_pr_opened() -> None:
     assert state.jobs["job-1"].pr_url == "https://github.com/acme/yoitsu/pull/42"
 
 
+def test_apply_records_pr_url_from_git_pr_opened_details_fallback() -> None:
+    state = TrenniState()
+    state.tasks["task-1"] = TaskState(
+        task_id="task-1",
+        goal="Ship change",
+        bundle_url="git@example.com/bundle.git",
+    )
+    add_job_to_state(
+        state,
+        job_id="job-1",
+        task_id="task-1",
+        role="worker",
+        bundle_url="git@example.com/bundle.git",
+        workspace_repo="git@example.com/workspace.git",
+        goal="Ship change",
+    )
+
+    apply(state, {
+        "id": "evt-cap",
+        "type": "coordinator.capability.completed",
+        "data": {
+            "job_id": "job-1",
+            "task_id": "task-1",
+            "name": "git.pr_opened",
+            "details": {
+                "action": "pr_opened",
+                "pr_url": "https://github.com/acme/yoitsu/pull/99",
+            },
+        },
+    })
+
+    assert state.jobs["job-1"].pr_url == "https://github.com/acme/yoitsu/pull/99"
+
+
 def test_ingress_pr_event_emits_update_and_completes_task() -> None:
     orch = Orchestrator(_settings(), _FakeSupervisor())
     orch.state.tasks["task-1"] = TaskState(
@@ -142,7 +176,7 @@ def test_deserialize_rebuilds_pr_index_for_live_ingress_events() -> None:
     assert restored.drain_emissions()[0][0] == EventTypes.ORCHESTRATOR_PR_UPDATED
 
 
-def test_replay_of_historical_ingress_events_is_side_effect_free() -> None:
+def test_replay_of_historical_ingress_events_rebuilds_task_state_without_emissions() -> None:
     orch = Orchestrator(_settings(), _FakeSupervisor())
     orch.state.tasks["task-1"] = TaskState(
         task_id="task-1",
@@ -173,5 +207,5 @@ def test_replay_of_historical_ingress_events_is_side_effect_free() -> None:
         }
     ])
 
-    assert orch.state.tasks["task-1"].status == "active"
+    assert orch.state.tasks["task-1"].status == "completed"
     assert orch.drain_emissions() == []
