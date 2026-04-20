@@ -41,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="Goal description")
     p_submit.add_argument("--role", default="worker", metavar="NAME",
                           help="Role name (default: worker)")
+    p_submit.add_argument("--exit-role", default="", metavar="NAME",
+                          help="Exit role that determines task completion (defaults to --role)")
     p_submit.add_argument("--task-id", default="", metavar="ID",
                           help="Task ID (auto-generated if omitted)")
 
@@ -90,6 +92,7 @@ def cmd_submit(args: argparse.Namespace, client: PasloeClient) -> int:
         "bundle_url": args.bundle_url,
         "target_repo": target_repo,
         "role": args.role,
+        "default_exit_role": args.exit_role or args.role,
     })
     print(f"Submitted trigger")
     print(f"  task_id  : {task_id}")

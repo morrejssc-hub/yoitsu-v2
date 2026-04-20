@@ -83,8 +83,9 @@ def test_scan_stalled_tasks_ignores_zero_activity_ts() -> None:
 
 
 def test_recover_stalled_task_diagnostic_only_when_no_exit_role() -> None:
-    """Without a default_exit_role in bundle config, action must be diagnostic_only."""
+    """Without a default_exit_role, action must be diagnostic_only."""
     orch = _make_orch_with_stalled_task(last_activity_offset=-400.0)
+    orch.state.tasks["task-stalled"].default_exit_role = ""
     orch.recover_stalled_task("task-stalled")
     emissions = orch.drain_emissions()
     assert len(emissions) == 1
