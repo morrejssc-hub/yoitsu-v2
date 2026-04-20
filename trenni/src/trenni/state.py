@@ -47,6 +47,10 @@ class TaskState:
     task_id: str
     goal: str
     bundle_url: str
+    # Per §2.6: 'pending' is an active sub-state (not terminal).
+    # - 'pending' as initial state: task created but not yet active
+    # - 'pending' after exit job failed: task stopped scheduling but not finalized
+    # Terminal states: 'completed', 'failed'
     status: Literal["pending", "active", "completed", "failed"] = "pending"
     jobs: list[str] = field(default_factory=list)
     observation_count: int = 0
@@ -330,22 +334,39 @@ def synthesize_job_terminal(seen_events: set[str]) -> tuple[str, str | None]:
     return "indeterminate", None
 
 
-def _check_task_exit_role(state: TrenniState, task_id: str, exit_role: str) -> None:
-    """Mark a Task completed/failed when the exit-role job reaches terminal.
+def _check_task_exit_role(state: TrenniState, task_id: str, exit_role: str) -> tuple[str | None, str | None]:
+    """Mark a Task completed/pending when the exit-role job reaches terminal.
 
     Per §2.3: task terminal is determined solely by the bundle-declared
     default_exit role's job, not by all-jobs conjunction.
+
+    Per §2.6: exit job failed → task.status = 'pending' (not 'failed');
+    exit job completed → task.status = 'completed'.
+
+    Returns (exit_job_id, new_status) if the task transitioned to a terminal
+    or pending state, or (None, None) if no transition occurred.
     """
     task = state.tasks.get(task_id)
     if task is None or task.status in ("completed", "failed"):
-        return
+        return None, None
     exit_jobs = [state.jobs[jid] for jid in task.jobs if jid in state.jobs and state.jobs[jid].role == exit_role]
+    # Exit-job-failed pending: already set by a prior failed exit job — skip re-processing.
+    # Initial pending (no failed exit job yet) still needs to be processed.
+    if task.status == "pending" and any(j.status == "failed" for j in exit_jobs):
+        return None, None
     terminal_exit = [j for j in exit_jobs if j.status in ("completed", "failed")]
     if not terminal_exit:
-        return
+        return None, None
     # Take the first exit job that reached terminal (earliest _ts_changed)
     earliest = min(terminal_exit, key=lambda j: j._ts_changed)
-    task.status = earliest.status
+    exit_job_id = earliest.job_id
+    # Per §2.6: exit job failed → pending (not failed); completed → completed
+    if earliest.status == "completed":
+        task.status = "completed"
+        return exit_job_id, "completed"
+    else:  # earliest.status == "failed"
+        task.status = "pending"
+        return exit_job_id, "pending"
 
 
 def _ensure_task(

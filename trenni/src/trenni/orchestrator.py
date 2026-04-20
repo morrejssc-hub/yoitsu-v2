@@ -36,6 +36,8 @@ class Orchestrator:
         self._emitted_task_events: set[str] = set()
         # task IDs for which orchestrator.task.completed/failed has been emitted
         self._emitted_task_terminals: set[str] = set()
+        # task IDs for which orchestrator.task.pending has been emitted
+        self._emitted_task_pending: set[str] = set()
         # job_id → (monotonic exit time, coordinator exit code)
         self._pod_exit_times: dict[str, tuple[float, int]] = {}
         # bundle_url → BundleObservation config cache
@@ -90,6 +92,10 @@ class Orchestrator:
                     tid = (event.get("data") or {}).get("task_id", "")
                     if tid:
                         self._emitted_task_terminals.add(tid)
+                elif etype == "orchestrator.task.pending":
+                    tid = (event.get("data") or {}).get("task_id", "")
+                    if tid:
+                        self._emitted_task_pending.add(tid)
                 self._dispatch(event, replay=True)
         finally:
             self._suppress_emit = False
@@ -117,6 +123,20 @@ class Orchestrator:
             task = self.state.tasks.get(job.task_id)
             if task and task.status in ("completed", "failed"):
                 continue
+            # Per §2.6: pending is an active sub-state with two cases:
+            # - Initial pending (task created, no active job yet): allow launch
+            # - Exit-job-failed pending: stop scheduling (exit role job failed)
+            if task and task.status == "pending":
+                # Check if this is exit-job-failed pending (has a failed exit role job)
+                exit_role = task.default_exit_role
+                has_failed_exit = any(
+                    self.state.jobs.get(jid)
+                    and self.state.jobs[jid].role == exit_role
+                    and self.state.jobs[jid].status == "failed"
+                    for jid in task.jobs
+                )
+                if has_failed_exit:
+                    continue  # Exit-job-failed pending: stop scheduling
             if not self._dependencies_met(job):
                 # Emit dequeued(requeue) every tick so operators can observe stuck jobs.
                 # With _queued_at set, wait_ms grows monotonically and shows real latency.
@@ -261,6 +281,31 @@ class Orchestrator:
             self._stall_recovered.discard(task_id)
             logger.info(f"Task {task_id[:8]} → {event_type}")
 
+    def emit_pending_task_pending(self) -> None:
+        """Queue orchestrator.task.pending for tasks newly in pending state (exit job failed).
+
+        Per §2.6: when an exit role job fails, the task enters 'pending' state
+        (an active sub-state, not terminal). This method emits the corresponding
+        event so external systems can observe and intervene.
+        """
+        for task_id, task in self.state.tasks.items():
+            if task.status != "pending":
+                continue
+            if task_id in self._emitted_task_pending:
+                continue
+            # Only emit if a failed exit job actually exists (not initial pending)
+            exit_job_id = self._find_exit_job_id(task, status_filter="failed")
+            if exit_job_id is None:
+                continue
+            self._emit("orchestrator.task.pending", {
+                "task_id": task_id,
+                "exit_job_id": exit_job_id,
+                "reason": "exit_failed",
+            })
+            self._emitted_task_pending.add(task_id)
+            self._stall_recovered.discard(task_id)
+            logger.info(f"Task {task_id[:8]} → orchestrator.task.pending (exit_job={exit_job_id})")
+
     # ------------------------------------------------------------------
     # State serialization — called by ControlPlane for checkpoint writes
     # ------------------------------------------------------------------
@@ -283,6 +328,7 @@ class Orchestrator:
             "cursor": self.state.cursor,
             "emitted_task_events": list(self._emitted_task_events),
             "emitted_task_terminals": list(self._emitted_task_terminals),
+            "emitted_task_pending": list(self._emitted_task_pending),
             "bundle_observation_config": dict(self._bundle_observation_config),
             "pod_exit_times": {
                 k: list(v) for k, v in self._pod_exit_times.items()
@@ -307,6 +353,7 @@ class Orchestrator:
         self.state = state
         self._emitted_task_events = set(data.get("emitted_task_events") or [])
         self._emitted_task_terminals = set(data.get("emitted_task_terminals") or [])
+        self._emitted_task_pending = set(data.get("emitted_task_pending") or [])
         self._bundle_observation_config = dict(data.get("bundle_observation_config") or {})
         self._pod_exit_times = {
             k: tuple(v) for k, v in (data.get("pod_exit_times") or {}).items()
@@ -364,13 +411,21 @@ class Orchestrator:
             f"Stall recovery: task={task_id[:8]} elapsed={elapsed:.0f}s action={action}"
         )
 
-    def _find_exit_job_id(self, task: TaskState) -> str | None:
-        """Return the exit-role job_id that determined the task's terminal state."""
+    def _find_exit_job_id(self, task: TaskState, status_filter: str | None = None) -> str | None:
+        """Return the exit-role job_id that determined the task's terminal/pending state.
+
+        Args:
+            task: The task to examine.
+            status_filter: If provided, only consider jobs with this status.
+                          For pending tasks, use 'failed' to find the failed exit job.
+                          For terminal tasks, None means consider both completed/failed.
+        """
         exit_role = task.default_exit_role
         terminal = []
+        allowed_statuses = (status_filter, ) if status_filter else ("completed", "failed")
         for jid in task.jobs:
             job = self.state.jobs.get(jid)
-            if job is not None and job.role == exit_role and job.status in ("completed", "failed"):
+            if job is not None and job.role == exit_role and job.status in allowed_statuses:
                 terminal.append(job)
         if not terminal:
             return None

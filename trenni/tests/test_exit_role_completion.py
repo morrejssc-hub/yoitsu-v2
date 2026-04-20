@@ -43,14 +43,17 @@ def test_exit_role_job_completion_makes_task_completed() -> None:
     assert state.tasks["t1"].status == "completed"
 
 
-def test_exit_role_job_failure_makes_task_failed() -> None:
+def test_exit_role_job_failure_makes_task_pending() -> None:
+    """Per §2.6: exit job failed → task.status = 'pending' (not 'failed')."""
     state = _make_state_with_jobs()
     state.jobs["j-eval"].status = "failed"
     state.jobs["j-eval"]._ts_changed = time.time()
 
-    _check_task_exit_role(state, "t1", "evaluator")
+    exit_job_id, new_status = _check_task_exit_role(state, "t1", "evaluator")
 
-    assert state.tasks["t1"].status == "failed"
+    assert state.tasks["t1"].status == "pending"
+    assert exit_job_id == "j-eval"
+    assert new_status == "pending"
 
 
 def test_non_exit_role_job_failure_does_not_terminal_task() -> None:

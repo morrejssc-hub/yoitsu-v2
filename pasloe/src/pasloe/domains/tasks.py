@@ -26,6 +26,11 @@ class TaskDetail(EventDetailBase):
     goal: Mapped[str | None] = mapped_column(String, nullable=True)
     bundle: Mapped[str | None] = mapped_column(String, nullable=True)
     summary: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Per §2.6: exit_job_id for pending/completed/failed events.
+    # Schema managed by create_all() — requires a fresh database (no ALTER TABLE migration).
+    exit_job_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # For pending events: reason (exit_failed / exit_result_invalid)
+    reason: Mapped[str | None] = mapped_column(String, nullable=True)
 
     @classmethod
     def from_event(cls, event_id: str, event_type: str, data: dict[str, Any]) -> "TaskDetail":
@@ -37,6 +42,8 @@ class TaskDetail(EventDetailBase):
             goal=data.get("goal") or None,
             bundle=data.get("bundle") or None,
             summary=data.get("summary") or data.get("error") or None,
+            exit_job_id=data.get("exit_job_id") or None,
+            reason=data.get("reason") or None,  # for pending events
         )
 
     def to_payload(self) -> dict[str, Any]:
@@ -44,7 +51,7 @@ class TaskDetail(EventDetailBase):
             "task_id": self.task_id,
             "state": self.state,
         }
-        for key in ("goal", "bundle", "summary"):
+        for key in ("goal", "bundle", "summary", "exit_job_id", "reason"):
             v = getattr(self, key)
             if v:
                 payload[key] = v

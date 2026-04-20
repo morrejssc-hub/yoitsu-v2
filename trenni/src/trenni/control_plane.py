@@ -163,6 +163,10 @@ class ControlPlane:
         self._tm.emit_pending_task_terminals()
         self._drain()
 
+        # Emit task-level pending events (exit job failed)
+        self._tm.emit_pending_task_pending()
+        self._drain()
+
         # Periodic hooks — low frequency, lightweight
         now = time.monotonic()
         if now - self._last_watchdog_ts >= self._settings.watchdog_check_interval_seconds:

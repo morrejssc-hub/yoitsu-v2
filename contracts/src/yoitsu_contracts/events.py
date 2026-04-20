@@ -43,6 +43,7 @@ class EventTypes:
     ORCHESTRATOR_TASK_CREATED = "orchestrator.task.created"
     ORCHESTRATOR_TASK_COMPLETED = "orchestrator.task.completed"
     ORCHESTRATOR_TASK_FAILED = "orchestrator.task.failed"
+    ORCHESTRATOR_TASK_PENDING = "orchestrator.task.pending"  # Per §2.6: exit job failed
 
     # Supervisor layer (Trenni, Pod lifecycle)
     SUPERVISOR_JOB_QUEUED = "supervisor.job.queued"
@@ -360,6 +361,15 @@ class TaskFailedData(BaseModel):
     model_config = {"extra": "allow"}
 
 
+class TaskPendingData(BaseModel):
+    """Per §2.6: task enters pending state when exit job failed."""
+    task_id: str
+    exit_job_id: str | None = None
+    reason: Literal["exit_failed", "exit_result_invalid"] = "exit_failed"
+
+    model_config = {"extra": "allow"}
+
+
 class OrchestratorTaskStallRecoveredData(BaseModel):
     task_id: str
     reason: str = ""
@@ -372,3 +382,51 @@ class OrchestratorTaskStallRecoveredData(BaseModel):
 def event_data(model: BaseModel) -> dict[str, Any]:
     """Convert a typed payload model to a plain dict for append_event(data=...)."""
     return model.model_dump(exclude_none=False)
+
+
+# --- Task lifecycle helper functions ---
+
+def task_pending(
+    task_id: str,
+    exit_job_id: str | None = None,
+    reason: Literal["exit_failed", "exit_result_invalid"] = "exit_failed",
+) -> dict[str, Any]:
+    """Create payload for orchestrator.task.pending event.
+
+    Per §2.6: task enters pending state when exit job failed or result invalid.
+    """
+    return event_data(TaskPendingData(
+        task_id=task_id,
+        exit_job_id=exit_job_id,
+        reason=reason,
+    ))
+
+
+def task_completed(
+    task_id: str,
+    goal: str = "",
+    bundle: str = "",
+    exit_job_id: str | None = None,
+) -> dict[str, Any]:
+    """Create payload for orchestrator.task.completed event."""
+    return event_data(TaskCompletedData(
+        task_id=task_id,
+        goal=goal,
+        bundle=bundle,
+        exit_job_id=exit_job_id,
+    ))
+
+
+def task_failed(
+    task_id: str,
+    goal: str = "",
+    bundle: str = "",
+    exit_job_id: str | None = None,
+) -> dict[str, Any]:
+    """Create payload for orchestrator.task.failed event."""
+    return event_data(TaskFailedData(
+        task_id=task_id,
+        goal=goal,
+        bundle=bundle,
+        exit_job_id=exit_job_id,
+    ))
