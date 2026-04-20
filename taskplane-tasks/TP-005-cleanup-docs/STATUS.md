@@ -66,3 +66,6 @@ Cleanup and documentation after branch+PR migration.
 | 2026-04-20 15:06 | Agent reply | TP-005 is blocked in Step 5 verification. Completed Steps 1-4 and committed them; coordinator tests pass (`uv run pytest coordinator/tests -x -q` → 80 passed). Full-suite `uv run pytest` fails during  |
 | 2026-04-20 15:06 | Worker iter 1 | done in 387s, tools: 64 |
 | 2026-04-20 15:06 | Step 5 started | Testing & Verification |
+| 2026-04-20 15:07 | Agent reply | TP-005 complete. Step 5 verification finished after `uv sync --all-packages`; `uv run pytest` now passes (274 passed, 1 warning). STATUS.md updated and committed as `TP-005: complete Step 5 — testing  |
+| 2026-04-20 15:07 | Worker iter 2 | done in 95s, tools: 18 |
+| 2026-04-20 15:08 | Task complete | .DONE created |
