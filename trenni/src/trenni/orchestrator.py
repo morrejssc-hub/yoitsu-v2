@@ -13,6 +13,8 @@ import uuid
 
 from loguru import logger
 
+from yoitsu_contracts.events import EventTypes, OrchestratorPrUpdatedData, event_data
+
 from trenni.supervisor import Supervisor
 from trenni.settings import TrenniSettings
 from trenni.state import (
@@ -56,6 +58,8 @@ class Orchestrator:
         # Each value: {"role", "sub_goal", "after", "condition", "task_id", "goal",
         #              "bundle_url", "workspace_repo"}
         self._pending_job_specs: dict[str, dict] = {}
+        # PR URL → owning job_id for ingress webhook routing.
+        self._pr_url_index: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Emission interface — ControlPlane drains this after each call
@@ -336,6 +340,7 @@ class Orchestrator:
                 k: list(v) for k, v in self._pod_exit_times.items()
             },
             "pending_job_specs": dict(self._pending_job_specs),
+            "pr_url_index": dict(self._pr_url_index),
             "events_seen": self._events_seen,
         }
 
@@ -361,6 +366,9 @@ class Orchestrator:
             k: tuple(v) for k, v in (data.get("pod_exit_times") or {}).items()
         }
         self._pending_job_specs = dict(data.get("pending_job_specs") or {})
+        self._pr_url_index = dict(data.get("pr_url_index") or {})
+        if not self._pr_url_index:
+            self._rebuild_pr_url_index()
         self._stall_recovered = set()
         self._events_seen = int(data.get("events_seen") or 0)
 
@@ -461,14 +469,21 @@ class Orchestrator:
     def _dispatch(self, event: dict, *, replay: bool) -> None:
         event_type: str = event.get("type", "")
 
-        if event_type in ("trigger.manual.received", "trigger.external.received"):
+        if event_type in (EventTypes.TRIGGER_MANUAL_RECEIVED, EventTypes.TRIGGER_EXTERNAL_RECEIVED):
             self._handle_trigger(event)
+
+        elif event_type == EventTypes.INGRESS_GITHUB_RECEIVED:
+            if not replay:
+                self._handle_pr_event(event)
 
         elif event_type == "agent.job.requested":
             self._handle_job_requested(event)
 
         elif event_type == "agent.task.requested":
             self._handle_task_requested(event)
+
+        elif event_type == "coordinator.capability.completed":
+            self._remember_pr_url(event)
 
         elif (
             not replay
@@ -487,6 +502,53 @@ class Orchestrator:
         ):
             job_id = (event.get("data") or {}).get("job_id", "")
             self._check_waiting_specs(job_id or None)
+
+    def _rebuild_pr_url_index(self) -> None:
+        self._pr_url_index = {
+            job.pr_url: job.job_id
+            for job in self.state.jobs.values()
+            if job.pr_url
+        }
+
+    def _remember_pr_url(self, event: dict) -> None:
+        data, _ = self._event_payload(event)
+        if data.get("name") != "git.pr_opened":
+            return
+        job_id = str(data.get("job_id") or "")
+        job = self.state.jobs.get(job_id)
+        if job and job.pr_url:
+            self._pr_url_index[job.pr_url] = job_id
+
+    def _handle_pr_event(self, event: dict) -> None:
+        data, _ = self._event_payload(event)
+        pr_url = str(data.get("pr_url") or "")
+        if not pr_url:
+            logger.info("Ignoring PR webhook without pr_url")
+            return
+
+        job_id = self._pr_url_index.get(pr_url, "")
+        if not job_id:
+            logger.info("Ignoring PR webhook without matching job", pr_url=pr_url)
+            return
+
+        job = self.state.jobs.get(job_id)
+        if job is None:
+            logger.info("Ignoring PR webhook for unknown job", job_id=job_id, pr_url=pr_url)
+            return
+
+        kind = str(data.get("kind") or "")
+        task = self.state.tasks.get(job.task_id)
+        if kind == "pr_merged" and task is not None and task.status not in ("completed", "failed"):
+            task.status = "completed"
+
+        self._emit(EventTypes.ORCHESTRATOR_PR_UPDATED, event_data(OrchestratorPrUpdatedData(
+            job_id=job_id,
+            pr_url=pr_url,
+            kind=kind,
+            head_sha=str(data.get("head_sha") or ""),
+            failure_excerpt=data.get("failure_excerpt"),
+        )))
+        logger.info("Processed PR webhook", job_id=job_id, pr_url=pr_url, kind=kind)
 
     def _handle_trigger(self, event: dict) -> None:
         """Create Task + root Job for a trigger event (idempotent)."""

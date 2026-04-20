@@ -26,6 +26,7 @@ class JobState:
     status: Literal["pending", "active", "completed", "failed", "indeterminate", "waiting", "rejected"] = "pending"
     cause: str | None = None   # "supervisor" | "finalize" | "agent"
     bundle_sha: str | None = None
+    pr_url: str = ""
     # In-batch dependency: list of sibling job_ids or roles this job waits for.
     # Used by Supervisor to enforce launch ordering within agent.job.requested batches.
     after: list[str] = field(default_factory=list)
@@ -238,6 +239,21 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 )
                 state.jobs[job_id]._seen_events.add("coordinator.job.failed")
                 _apply_terminal_synthesis(state, job_id)
+
+        case "coordinator.capability.completed":
+            job_id = data.get("job_id", "")
+            task_id = data.get("task_id", "")
+            if job_id and data.get("name") == "git.pr_opened":
+                job = _ensure_job(
+                    state,
+                    job_id=job_id,
+                    task_id=task_id,
+                    role=data.get("role", ""),
+                    bundle_url=state.tasks.get(task_id).bundle_url if task_id in state.tasks else "",
+                    workspace_repo="",
+                    goal=state.tasks.get(task_id).goal if task_id in state.tasks else "",
+                )
+                job.pr_url = str(data.get("pr_url") or "")
 
         case "agent.job.completed":
             job_id = data.get("job_id", "")

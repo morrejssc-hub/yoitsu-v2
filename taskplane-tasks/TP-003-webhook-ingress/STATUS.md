@@ -45,13 +45,13 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 ### Step 4: Extend trenni JobState and orchestrator
 **Status:** ⬜ Not Started
 
-- [ ] Add `pr_url` field to JobState in state.py
-- [ ] Extract `pr_url` from `git.pr_opened` events in orchestrator apply()
-- [ ] Maintain `pr_url → job_id` index
-- [ ] Rebuild/persist PR routing state across checkpoint deserialize + replay
-- [ ] Add replay-safe `_handle_pr_event()` handling (log + emit live events only; resolver spawning deferred to Phase 4)
-- [ ] Make `pr_merged` handling idempotent against existing task terminal states
-- [ ] Add targeted Trenni tests for PR URL indexing and ingress webhook routing
+- [x] Add `pr_url` field to JobState in state.py
+- [x] Extract `pr_url` from `git.pr_opened` events in orchestrator apply()
+- [x] Maintain `pr_url → job_id` index
+- [x] Rebuild/persist PR routing state across checkpoint deserialize + replay
+- [x] Add replay-safe `_handle_pr_event()` handling (log + emit live events only; resolver spawning deferred to Phase 4)
+- [x] Make `pr_merged` handling idempotent against existing task terminal states
+- [x] Add targeted Trenni tests for PR URL indexing and ingress webhook routing
 
 ### Step 5: Create deployment quadlet
 **Status:** ⬜ Not Started
@@ -83,3 +83,4 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 | 2026-04-20 15:21 | Review R001 | code Step 3: UNKNOWN |
 | 2026-04-20 15:23 | Review R001 | code Step 3: APPROVE |
 | 2026-04-20 15:25 | Review R001 | plan Step 4: UNKNOWN |
+| 2026-04-20 15:27 | Review R001 | plan Step 4: APPROVE |
