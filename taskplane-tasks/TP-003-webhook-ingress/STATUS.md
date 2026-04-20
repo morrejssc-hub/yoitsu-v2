@@ -14,12 +14,12 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 **Current Step:** Step 1: Create ingress workspace member
 **Last Updated:** 2026-04-20
 
-- [ ] Create `ingress/` directory structure
-- [ ] Create `ingress/pyproject.toml` with fastapi/uvicorn/httpx deps
-- [ ] Add to root workspace `pyproject.toml`
-- [ ] Create minimal FastAPI app with `/github/webhook` endpoint
-- [ ] Implement HMAC-SHA256 signature verification
-- [ ] Add request safeguards (1MB body limit and basic rate limiting)
+- [x] Create `ingress/` directory structure
+- [x] Create `ingress/pyproject.toml` with fastapi/uvicorn/httpx deps
+- [x] Add to root workspace `pyproject.toml`
+- [x] Create minimal FastAPI app with `/github/webhook` endpoint
+- [x] Implement HMAC-SHA256 signature verification
+- [x] Add request safeguards (1MB body limit and basic rate limiting)
 
 ### Step 2: Implement GitHub event mapping
 **Status:** ⬜ Not Started
@@ -63,3 +63,4 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 | — | — | — |
 
 | 2026-04-20 14:59 | Task started | Runtime V2 lane-runner execution |
+| 2026-04-20 15:02 | Review R001 | plan Step 1: APPROVE |
