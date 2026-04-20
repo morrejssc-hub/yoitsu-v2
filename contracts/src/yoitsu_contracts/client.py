@@ -79,6 +79,15 @@ class PasloeClient:
         body = resp.json()
         return body["items"], body.get("cursor")
 
+    def find_latest_event(self, type_: str) -> dict | None:
+        """Return the most recent event of a given type, or None."""
+        if not self._client:
+            return None
+        resp = self._client.get("/events", params={"type": type_, "limit": 1, "reverse": "true"})
+        resp.raise_for_status()
+        items = resp.json().get("items", [])
+        return items[0] if items else None
+
     def query_job_events(self, job_id: str) -> list[dict]:
         """Return all detail_jobs records for a given job_id."""
         if not self._client:

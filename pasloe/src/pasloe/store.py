@@ -108,12 +108,20 @@ async def query_events(
     since: datetime.datetime | None = None,
     cursor: str | None = None,
     limit: int = 100,
+    reverse: bool = False,
 ) -> tuple[list[dict], str | None]:
-    stmt = (
-        select(EventRecord)
-        .order_by(EventRecord.ts, EventRecord.id)
-        .limit(limit + 1)
-    )
+    if reverse:
+        stmt = (
+            select(EventRecord)
+            .order_by(EventRecord.ts.desc(), EventRecord.id.desc())
+            .limit(limit)
+        )
+    else:
+        stmt = (
+            select(EventRecord)
+            .order_by(EventRecord.ts, EventRecord.id)
+            .limit(limit + 1)
+        )
     if type_:
         stmt = stmt.where(EventRecord.type == type_)
     if type_prefix:
@@ -122,7 +130,7 @@ async def query_events(
         stmt = stmt.where(EventRecord.data["job_id"].as_string() == job_id)
     if since:
         stmt = stmt.where(EventRecord.ts > since)
-    if cursor:
+    if cursor and not reverse:
         cursor_ts, cursor_id = _decode_cursor(cursor)
         stmt = stmt.where(
             (EventRecord.ts > cursor_ts)
@@ -130,6 +138,9 @@ async def query_events(
         )
     result = await db.execute(stmt)
     rows = list(result.scalars())
+
+    if reverse:
+        return [_record_to_dict(r) for r in rows], None
 
     has_more = len(rows) > limit
     rows = rows[:limit]

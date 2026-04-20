@@ -64,6 +64,13 @@ class EventTypes:
     COORDINATOR_JOB_COMPLETED = "coordinator.job.completed"
     COORDINATOR_JOB_FAILED = "coordinator.job.failed"
 
+    # Trenni checkpoint events
+    TRENNI_CHECKPOINT_WRITTEN = "trenni.checkpoint.written"
+    TRENNI_CHECKPOINT_FAILED = "trenni.checkpoint.failed"
+
+    # Orchestrator stall recovery
+    ORCHESTRATOR_TASK_STALL_RECOVERED = "orchestrator.task.stall_recovered"
+
     # Agent layer (Runner/Agent container)
     AGENT_JOB_STARTED = "agent.job.started"
     AGENT_JOB_COMPLETED = "agent.job.completed"
@@ -287,6 +294,34 @@ class _LegacyEvent(BaseModel):
 JobStartedEvent = _LegacyEvent
 JobCompletedEvent = _LegacyEvent
 JobFailedEvent = _LegacyEvent
+
+
+# --- Trenni checkpoint payloads ---
+
+class TrenniCheckpointWrittenData(BaseModel):
+    cursor: str | None = None
+    events_seen: int = 0
+    state_json: str = ""
+    size_bytes: int = 0
+    duration_ms: int = 0
+
+    model_config = {"extra": "allow"}
+
+
+class TrenniCheckpointFailedData(BaseModel):
+    reason: str = ""
+    retry_at: float = 0.0
+
+    model_config = {"extra": "allow"}
+
+
+class OrchestratorTaskStallRecoveredData(BaseModel):
+    task_id: str
+    reason: str = ""
+    elapsed: float = 0.0
+    action: Literal["exit_injected", "diagnostic_only"] = "diagnostic_only"
+
+    model_config = {"extra": "allow"}
 
 
 def event_data(model: BaseModel) -> dict[str, Any]:

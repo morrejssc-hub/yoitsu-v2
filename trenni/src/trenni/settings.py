@@ -14,6 +14,10 @@ class TrenniSettings(BaseSettings):
     api_host: str = "0.0.0.0"
     poll_interval_seconds: float = 2.0
     supervisor_backfill_seconds: float = 30.0
+    checkpoint_enabled: bool = True
+    checkpoint_interval_seconds: float = 60.0
+    watchdog_timeout_seconds: float = 300.0
+    watchdog_check_interval_seconds: float = 30.0
 
     model_config = SettingsConfigDict(
         env_prefix="TRENNI_",

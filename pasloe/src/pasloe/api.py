@@ -78,8 +78,9 @@ async def get_events(
     since: datetime.datetime | None = Query(None),
     cursor: str | None = Query(None),
     limit: int = Query(100, ge=1, le=1000),
+    reverse: bool = Query(False),
 ):
-    if cursor is not None:
+    if cursor is not None and not reverse:
         try:
             from pasloe.store import _decode_cursor
             _decode_cursor(cursor)
@@ -93,6 +94,7 @@ async def get_events(
         since=since,
         cursor=cursor,
         limit=limit,
+        reverse=reverse,
     )
     return QueryResponse(items=items, cursor=next_cursor)
 

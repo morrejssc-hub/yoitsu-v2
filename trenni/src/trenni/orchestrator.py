@@ -7,6 +7,7 @@ the pending emissions queue after each operation.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 import uuid
 
@@ -42,6 +43,10 @@ class Orchestrator:
         self._pending_emissions: list[tuple[str, dict]] = []
         # Set to True during replay to suppress all Pasloe emissions
         self._suppress_emit: bool = False
+        # task IDs for which stall recovery has already been triggered this session
+        self._stall_recovered: set[str] = set()
+        # Monotonically increasing count of events processed (live + replay)
+        self._events_seen: int = 0
 
     # ------------------------------------------------------------------
     # Emission interface — ControlPlane drains this after each call
@@ -70,6 +75,7 @@ class Orchestrator:
         try:
             for event in events:
                 apply(self.state, event)
+                self._events_seen += 1
                 etype = event.get("type", "")
                 if etype == "orchestrator.task.created":
                     tid = (event.get("data") or {}).get("task_id", "")
@@ -92,6 +98,7 @@ class Orchestrator:
         for event in events:
             apply(self.state, event)
             self._dispatch(event, replay=False)
+            self._events_seen += 1
 
     # ------------------------------------------------------------------
     # Job scheduling — called by ControlPlane each tick
@@ -239,7 +246,127 @@ class Orchestrator:
                 "bundle": task.bundle_url,
             })
             self._emitted_task_terminals.add(task_id)
+            self._stall_recovered.discard(task_id)
             logger.info(f"Task {task_id[:8]} → {event_type}")
+
+    # ------------------------------------------------------------------
+    # State serialization — called by ControlPlane for checkpoint writes
+    # ------------------------------------------------------------------
+
+    def serialize_state(self) -> dict:
+        """Serialize all in-memory state to a JSON-safe dict."""
+        def _job_to_dict(j: JobState) -> dict:
+            d = dataclasses.asdict(j)
+            d["_seen_events"] = list(j._seen_events)
+            return d
+
+        def _task_to_dict(t: TaskState) -> dict:
+            return dataclasses.asdict(t)
+
+        return {
+            "tasks": {k: _task_to_dict(v) for k, v in self.state.tasks.items()},
+            "jobs": {k: _job_to_dict(v) for k, v in self.state.jobs.items()},
+            "bundle_observations": dict(self.state.bundle_observations),
+            "bundle_last_review": dict(self.state.bundle_last_review),
+            "cursor": self.state.cursor,
+            "emitted_task_events": list(self._emitted_task_events),
+            "emitted_task_terminals": list(self._emitted_task_terminals),
+            "bundle_observation_config": dict(self._bundle_observation_config),
+            "pod_exit_times": {
+                k: list(v) for k, v in self._pod_exit_times.items()
+            },
+            "events_seen": self._events_seen,
+        }
+
+    def deserialize_state(self, data: dict) -> None:
+        """Restore state from a serialized dict (produced by serialize_state)."""
+        state = TrenniState()
+        for task_id, td in (data.get("tasks") or {}).items():
+            state.tasks[task_id] = TaskState(**td)
+        for job_id, jd in (data.get("jobs") or {}).items():
+            seen = set(jd.pop("_seen_events", []))
+            job = JobState(**jd)
+            job._seen_events = seen
+            state.jobs[job_id] = job
+        state.bundle_observations = dict(data.get("bundle_observations") or {})
+        state.bundle_last_review = dict(data.get("bundle_last_review") or {})
+        state.cursor = data.get("cursor")
+        self.state = state
+        self._emitted_task_events = set(data.get("emitted_task_events") or [])
+        self._emitted_task_terminals = set(data.get("emitted_task_terminals") or [])
+        self._bundle_observation_config = dict(data.get("bundle_observation_config") or {})
+        self._pod_exit_times = {
+            k: tuple(v) for k, v in (data.get("pod_exit_times") or {}).items()
+        }
+        self._stall_recovered = set()
+        self._events_seen = int(data.get("events_seen") or 0)
+
+    # ------------------------------------------------------------------
+    # Watchdog — stall detection, called by ControlPlane periodic hook
+    # ------------------------------------------------------------------
+
+    def scan_stalled_tasks(self, now: float, timeout: float) -> list[str]:
+        """Return task_ids that are active, have no in-flight jobs, and have
+        been idle longer than timeout seconds."""
+        stalled = []
+        for task_id, task in self.state.tasks.items():
+            if task.status != "active":
+                continue
+            if task_id in self._stall_recovered:
+                continue
+            in_flight = any(
+                j.task_id == task_id and j.status in ("pending", "active")
+                for j in self.state.jobs.values()
+            )
+            if in_flight:
+                continue
+            if task.last_job_activity_ts == 0.0:
+                continue
+            if now - task.last_job_activity_ts > timeout:
+                stalled.append(task_id)
+        return stalled
+
+    def recover_stalled_task(self, task_id: str) -> None:
+        """Emit stall recovery signal. If bundle declares default_exit role,
+        inject a job for it; otherwise emit diagnostic_only."""
+        task = self.state.tasks.get(task_id)
+        if task is None:
+            return
+        elapsed = time.time() - task.last_job_activity_ts
+        default_exit_role = self._get_default_exit_role(task.bundle_url)
+        if default_exit_role:
+            action = "exit_injected"
+            self._inject_exit_role_job(task_id, task, default_exit_role)
+        else:
+            action = "diagnostic_only"
+        self._emit("orchestrator.task.stall_recovered", {
+            "task_id": task_id,
+            "reason": "no_active_jobs",
+            "elapsed": round(elapsed, 1),
+            "action": action,
+        })
+        self._stall_recovered.add(task_id)
+        logger.warning(
+            f"Stall recovery: task={task_id[:8]} elapsed={elapsed:.0f}s action={action}"
+        )
+
+    def _get_default_exit_role(self, bundle_url: str) -> str | None:
+        """Return the default_exit role name from bundle config, or None."""
+        cfg = self._bundle_observation_config.get(bundle_url) or {}
+        return cfg.get("default_exit_role") or None
+
+    def _inject_exit_role_job(self, task_id: str, task: TaskState, role: str) -> None:
+        """Add a default_exit role job for a stalled task (pending → launched by next tick)."""
+        job_id = self._stable_id("exit_role", task_id, role)
+        add_job_to_state(
+            self.state,
+            job_id=job_id,
+            task_id=task_id,
+            role=role,
+            bundle_url=task.bundle_url,
+            target_repo=task.bundle_url,
+            goal=task.goal,
+        )
 
     # ------------------------------------------------------------------
     # Pod exit callback — Supervisor background thread calls this

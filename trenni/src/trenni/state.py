@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Literal
 
 
@@ -45,6 +46,7 @@ class TaskState:
     jobs: list[str] = field(default_factory=list)
     observation_count: int = 0
     last_review_spawned_ts: float = 0.0
+    last_job_activity_ts: float = 0.0
 
 
 @dataclass
@@ -56,6 +58,19 @@ class TrenniState:
     bundle_last_review: dict[str, float] = field(default_factory=dict)
     cursor: str | None = None
 
+
+# Events that update task.last_job_activity_ts (any job lifecycle signal)
+_JOB_ACTIVITY_EVENTS = frozenset({
+    "supervisor.job.queued",
+    "supervisor.job.dequeued",
+    "supervisor.job.launched",
+    "supervisor.job.failed",
+    "supervisor.job.crashed",
+    "coordinator.job.completed",
+    "coordinator.job.failed",
+    "agent.job.completed",
+    "agent.job.failed",
+})
 
 # Events that signal a pod exited and need backfill check
 _TERMINAL_EVENTS = frozenset({
@@ -248,6 +263,20 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 state.bundle_observations[bundle_url] = (
                     state.bundle_observations.get(bundle_url, 0) + 1
                 )
+
+    if event_type in _JOB_ACTIVITY_EVENTS:
+        task_id = data.get("task_id", "")
+        if task_id and task_id in state.tasks:
+            ts_str = event.get("ts")
+            if ts_str:
+                try:
+                    ts_float = datetime.fromisoformat(ts_str).replace(tzinfo=timezone.utc).timestamp()
+                except (ValueError, TypeError):
+                    ts_float = time.time()
+            else:
+                ts_float = time.time()
+            if ts_float > state.tasks[task_id].last_job_activity_ts:
+                state.tasks[task_id].last_job_activity_ts = ts_float
 
     if event_id and event.get("ts"):
         state.cursor = f"{event.get('ts')}|{event_id}"

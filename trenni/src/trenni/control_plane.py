@@ -6,11 +6,13 @@ and writing to Pasloe. Orchestrator never imports or calls Pasloe directly.
 
 from __future__ import annotations
 
+import json
 import time
 
 from loguru import logger
 
 from yoitsu_contracts.client import PasloeClient
+from yoitsu_contracts.events import EventTypes
 
 from trenni.settings import TrenniSettings
 from trenni.orchestrator import Orchestrator
@@ -21,24 +23,23 @@ class ControlPlane:
         self._settings = settings
         self._pasloe = PasloeClient(settings.pasloe_url, source_id="trenni")
         self._tm = orchestrator
+        self._last_checkpoint_ts: float = 0.0
+        self._last_watchdog_ts: float = 0.0
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     def rebuild_state(self) -> None:
-        """Full replay from the beginning of the event log (crash recovery).
-
-        Feeds historical events to Orchestrator.replay() in batches.
-        Orchestrator suppresses all emissions during replay.
-        """
-        logger.info("Rebuilding state from event log…")
-        cursor = None
+        """Rebuild state from checkpoint (if available) + incremental replay."""
+        cursor = self._load_checkpoint()
+        logger.info(f"Rebuilding state from event log (cursor={cursor!r})…")
         total = 0
         while True:
-            events, cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
+            events, next_cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
             self._tm.replay(events)
             total += len(events)
+            cursor = next_cursor
             if not cursor:
                 break
         state = self._tm.state
@@ -46,10 +47,33 @@ class ControlPlane:
             f"State rebuilt: {len(state.tasks)} tasks, "
             f"{len(state.jobs)} jobs, {total} events replayed"
         )
-        # Re-emit any task.created events lost in a crash between trigger
-        # consumption and the preceding Pasloe write.
         self._tm.emit_pending_task_creations()
         self._drain()
+
+    def _load_checkpoint(self) -> str | None:
+        """Try to restore state from the latest checkpoint event. Returns cursor or None."""
+        try:
+            ckpt = self._pasloe.find_latest_event(EventTypes.TRENNI_CHECKPOINT_WRITTEN)
+        except Exception as exc:
+            logger.warning(f"Checkpoint lookup failed, doing full replay: {exc}")
+            return None
+        if not ckpt:
+            logger.info("No checkpoint found, full replay from start")
+            return None
+        try:
+            payload = ckpt.get("data") or {}
+            state_data = json.loads(payload["state_json"])
+            self._tm.deserialize_state(state_data)
+            cursor = payload.get("cursor")
+            events_seen = payload.get("events_seen", "?")
+            logger.info(
+                f"Loaded checkpoint: cursor={cursor!r} events_seen={events_seen}"
+            )
+            return cursor
+        except Exception as exc:
+            logger.warning(f"Checkpoint load failed ({exc}), falling back to full replay")
+            self._tm.deserialize_state({})
+            return None
 
     # ------------------------------------------------------------------
     # Container API forwarding — Coordinator requests arrive here and are
@@ -139,6 +163,23 @@ class ControlPlane:
         self._tm.emit_pending_task_terminals()
         self._drain()
 
+        # Periodic hooks — low frequency, lightweight
+        now = time.monotonic()
+        if now - self._last_watchdog_ts >= self._settings.watchdog_check_interval_seconds:
+            for task_id in self._tm.scan_stalled_tasks(
+                time.time(), self._settings.watchdog_timeout_seconds
+            ):
+                self._tm.recover_stalled_task(task_id)
+            self._drain()
+            self._last_watchdog_ts = now
+
+        if (
+            self._settings.checkpoint_enabled
+            and now - self._last_checkpoint_ts >= self._settings.checkpoint_interval_seconds
+        ):
+            self._write_checkpoint()
+            self._last_checkpoint_ts = now
+
     def _drain(self) -> None:
         """Flush Orchestrator's pending emissions to Pasloe.
 
@@ -169,6 +210,28 @@ class ControlPlane:
             self._pasloe.append_event(event_type, data=data)
         except Exception as exc:
             logger.warning(f"Failed to emit {event_type} for pod {pod_id}: {exc}")
+
+    def _write_checkpoint(self) -> None:
+        assert not self._tm._pending_emissions, "checkpoint must be written with empty emission queue"
+        t0 = time.perf_counter()
+        try:
+            state_dict = self._tm.serialize_state()
+            state_json = json.dumps(state_dict)
+            duration_ms = int((time.perf_counter() - t0) * 1000)
+            size_bytes = len(state_json.encode())
+            self._pasloe.append_event(
+                EventTypes.TRENNI_CHECKPOINT_WRITTEN,
+                data={
+                    "cursor": self._tm.state.cursor,
+                    "events_seen": self._tm._events_seen,
+                    "state_json": state_json,
+                    "size_bytes": size_bytes,
+                    "duration_ms": duration_ms,
+                },
+            )
+            logger.info(f"Checkpoint written: size={size_bytes}B duration={duration_ms}ms")
+        except Exception as exc:
+            logger.warning(f"Checkpoint write failed: {exc}")
 
     def _backfill(self) -> None:
         """Check for pods that exited without a proper terminal event."""

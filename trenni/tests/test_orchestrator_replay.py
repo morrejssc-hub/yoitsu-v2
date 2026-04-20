@@ -142,3 +142,26 @@ def test_requeue_emissions_preserves_order_on_partial_drain() -> None:
     remaining = sup.drain_emissions()
     assert len(remaining) == 1
     assert remaining[0][1]["task_id"] == "t2"
+
+
+def test_replay_ignores_checkpoint_events() -> None:
+    """trenni.checkpoint.written events must not affect task/job state during replay."""
+    sup = Orchestrator(_settings(), _FakeSupervisor())
+    events = [
+        {
+            "id": "evt-ckpt",
+            "type": "trenni.checkpoint.written",
+            "ts": "2026-01-01T00:00:00+00:00",
+            "data": {
+                "cursor": "abc|123",
+                "events_seen": 5,
+                "state_json": "{}",
+                "size_bytes": 2,
+                "duration_ms": 1,
+            },
+        },
+    ]
+    sup.replay(events)
+    assert sup.drain_emissions() == []
+    assert sup.state.tasks == {}
+    assert sup.state.jobs == {}

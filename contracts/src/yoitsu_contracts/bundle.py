@@ -88,7 +88,6 @@ class JobSpec:
     context_sections: list of context provider names from bundle contexts/.
     preparation_fn: optional callable called before the agent loop.
     finalization_fn: optional callable called after the agent loop.
-    require_commit: if True, Finalization fails if no git commit was produced.
     """
 
     system_prompt: str
@@ -96,7 +95,6 @@ class JobSpec:
     context_sections: list[str] = field(default_factory=list)
     preparation_fn: Callable[..., None] | None = None
     finalization_fn: Callable[..., None] | None = None
-    require_commit: bool = False
 
 
 # ---------------------------------------------------------------------------
