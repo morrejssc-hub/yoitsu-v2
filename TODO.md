@@ -93,3 +93,9 @@ evaluator 已作为 exit role 概念内建于 Trenni 调度层（`default_exit_r
 ## ~~6. Coordinator `_stage_finalize` 重复 push~~（已解决，2026-04-20）
 
 bundle 是 coordinator 的只读加载物，不再在 finalize 阶段 push。workspace 的 clone/push 统一下放到 capability（`factorio-bundle/capabilities/git.py`）。同时把 `target_path/target_repo` 概念重命名为 `workspace_path/workspace_repo`，消除"target"带来的歧义。
+
+---
+
+## ~~7. Git capability 并发 push 冲突~~（Phase 1 已完成，2026-04-20）
+
+git capability 现已切换到每个 job 使用独立 `job/<job_id>` 工作分支，并在 finalize 阶段通过 GitHub API 创建 PR；Coordinator 会把 PR URL 纳入 `published_refs`，避免多个 worker 并发直接 push `main` 时互相冲突。

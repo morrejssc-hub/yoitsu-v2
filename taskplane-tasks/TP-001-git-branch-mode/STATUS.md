@@ -11,7 +11,7 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 ### Step 1: Modify setup() to create per-job work branch
 **Status:** ✅ Complete
 **Iteration:** 1
-**Current Step:** Step 2: Modify finalize() to push to job branch and create PR
+**Current Step:** Step 5: Testing & Verification
 **Last Updated:** 2026-04-20
 
 - [x] Add `git_checkout_work_branch(ctx.workspace_path, ctx.job_id)` after `git_clone()` in `setup()`
@@ -43,17 +43,17 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 - [x] Ensure `git.pr_opened` event data flows to job completion
 
 ### Step 5: Testing & Verification
-**Status:** 🟡 In Progress
+**Status:** ✅ Complete
 
-- [ ] Run `uv run pytest coordinator/tests -x -q`
-- [ ] Run `uv run pytest contracts/tests -x -q`
-- [ ] Verify no regressions in existing git ops
+- [x] Run `uv run pytest coordinator/tests -x -q`
+- [x] Run `uv run pytest contracts/tests -x -q`
+- [x] Verify no regressions in existing git ops
 
 ## Discoveries
 
 | Step | Discovery | Impact |
 |------|-----------|--------|
-| — | — | — |
+| 1-4 | Execution worktree does not include `factorio-bundle/`; equivalent git capability coverage lives in `coordinator/tests/fixtures/capabilities/git.py` and was updated there for contract-tested behavior. | Implemented/tested branch+PR flow through fixture + coordinator code in this worktree. |
 
 | 2026-04-20 14:33 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 14:36 | Review R001 | plan Step 1: APPROVE |
