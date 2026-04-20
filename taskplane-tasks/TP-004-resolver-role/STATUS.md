@@ -11,7 +11,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 ### Step 1: Add roles section to bundle.yaml
 **Status:** ✅ Complete
 **Iteration:** 1
-**Current Step:** Step 2: Create resolver prompt
+**Current Step:** Step 3: Role-specific git capability setup
 **Last Updated:** 2026-04-20
 
 - [x] Add `roles.names` with [worker, optimizer, implementer, resolver]
@@ -29,10 +29,12 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Unignore and commit resolver bundle files so Step 2 changes are reviewable
 
 ### Step 3: Role-specific git capability setup
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
 
-- [ ] Add `"resolver"` to `_PUSH_ROLES`
-- [ ] Implement resolver-specific `setup()`: fetch PR head, checkout existing branch
+- [x] Add `"resolver"` to `_PUSH_ROLES`
+- [x] Implement resolver-specific `setup()`: fetch PR head, checkout existing branch
+- [ ] Avoid matching `base_branch` as the resolver push branch
+- [ ] Reset existing local resolver branches to `FETCH_HEAD` before checkout
 
 ### Step 4: Add fetch/rebase helpers to git_ops.py
 **Status:** ⬜ Not Started
@@ -59,10 +61,14 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 |------|-----------|--------|
 | 2 | Resolver needs a dedicated `roles/resolver.py` module; prompt file alone is not loadable by runner. | Expanded Step 2 scope to include role wiring. |
 | 2 | Resolver prompt must describe abandonment via normal completion text and exit immediately after push/stop; runner cannot emit arbitrary events or wait on CI. | Tightened Step 2 prompt contract to existing tool surface. |
-| 2 | `factorio-bundle/` is gitignored, so resolver prompt/role changes must be explicitly unignored to make Step 2 reviewable. | Added a revision item to version the bundle files. |
+| 2 | `factorio-bundle/` is a nested standalone git repo; resolver prompt/role changes were committed there at `ebf5fc2`, but outer-repo code review only inspects the parent repo diff. | Step 2 implementation exists, but Step 2 code review cannot validate nested-repo file diffs from the parent repo. |
+| 3 | Resolver branch discovery must not infer `main` from `base_branch=main`, and local retry branches must be reset to the freshly fetched PR head. | Added Step 3 revision items from code review. |
 
 | 2026-04-20 15:52 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 15:54 | Review R001 | plan Step 2: UNKNOWN |
 | 2026-04-20 15:56 | Review R001 | plan Step 2: UNKNOWN |
 | 2026-04-20 15:59 | Review R001 | plan Step 2: APPROVE |
 | 2026-04-20 16:02 | Review R001 | code Step 2: UNKNOWN |
+| 2026-04-20 16:10 | Nested bundle commit | factorio-bundle `ebf5fc2` includes resolver prompt/role + bundle roles updates |
+| 2026-04-20 16:08 | Review R001 | plan Step 3: APPROVE |
+| 2026-04-20 16:14 | Review R001 | code Step 3: UNKNOWN |
