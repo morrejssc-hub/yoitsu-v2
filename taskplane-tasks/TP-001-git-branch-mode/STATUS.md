@@ -33,6 +33,8 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 - [ ] Implement `enable_pr_auto_merge()` using GitHub GraphQL
 - [ ] Add proper URL parsing for owner/repo extraction
 - [ ] Handle both HTTPS and SSH remote URL formats
+- [ ] Return PR `node_id` from `create_pull_request()` so auto-merge can use it
+- [ ] Fail clearly when GitHub GraphQL returns an `errors` payload
 
 ### Step 4: Update coordinator main.py published_refs
 **Status:** ⬜ Not Started
@@ -56,3 +58,4 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 | 2026-04-20 14:33 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 14:36 | Review R001 | plan Step 1: APPROVE |
 | 2026-04-20 14:42 | Review R001 | plan Step 2: APPROVE |
+| 2026-04-20 14:47 | Review R001 | plan Step 3: UNKNOWN |
