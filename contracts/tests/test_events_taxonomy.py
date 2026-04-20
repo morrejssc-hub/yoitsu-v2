@@ -107,9 +107,6 @@ class TestNewConstantsExist:
     def test_agent_job_requested(self):
         assert ev.EventTypes.AGENT_JOB_REQUESTED == "agent.job.requested"
 
-    def test_agent_task_requested(self):
-        assert ev.EventTypes.AGENT_TASK_REQUESTED == "agent.task.requested"
-
 
 # ===========================================================================
 # §3  Retained constants must still exist
@@ -410,25 +407,6 @@ class TestJobDescriptorBackwardCompat:
         assert j.condition == "all_terminal"
 
 
-class TestAgentTaskRequestedData:
-    def test_single_task(self):
-        d = ev.AgentTaskRequestedData(
-            job_id="j1",
-            tasks=[ev.TaskRequest(goal="solve X", role="planner")],
-        )
-        payload = ev.event_data(d)
-        assert payload["tasks"][0]["goal"] == "solve X"
-
-    def test_with_bundle_and_target(self):
-        d = ev.AgentTaskRequestedData(
-            job_id="j1",
-            tasks=[ev.TaskRequest(
-                goal="solve X", role="planner",
-                bundle_url="https://...", target_repo="https://...",
-            )],
-        )
-        assert d.tasks[0].bundle_url == "https://..."
-
 
 # ===========================================================================
 # §6  Legacy model aliases must still exist
@@ -464,11 +442,60 @@ class TestSpawnModelsReplaced:
     def test_job_request_alias_exists(self):
         assert hasattr(ev, "JobRequest")
 
-    def test_task_request_exists(self):
-        assert hasattr(ev, "TaskRequest")
-
     def test_agent_job_requested_data_exists(self):
         assert hasattr(ev, "AgentJobRequestedData")
 
-    def test_agent_task_requested_data_exists(self):
-        assert hasattr(ev, "AgentTaskRequestedData")
+
+# ===========================================================================
+# §8  Task lifecycle helper functions (§2.6)
+# ===========================================================================
+
+class TestTaskLifecycleHelpers:
+    """Helper functions for task pending/completed/failed events per §2.6."""
+
+    def test_task_pending_creates_correct_payload(self):
+        payload = ev.task_pending(task_id="t1", exit_job_id="j1", reason="exit_failed")
+        assert payload["task_id"] == "t1"
+        assert payload["exit_job_id"] == "j1"
+        assert payload["reason"] == "exit_failed"
+
+    def test_task_pending_default_reason(self):
+        payload = ev.task_pending(task_id="t1", exit_job_id="j1")
+        assert payload["reason"] == "exit_failed"
+
+    def test_task_pending_exit_result_invalid(self):
+        payload = ev.task_pending(task_id="t1", exit_job_id="j1", reason="exit_result_invalid")
+        assert payload["reason"] == "exit_result_invalid"
+
+    def test_task_completed_creates_correct_payload(self):
+        payload = ev.task_completed(task_id="t1", goal="g", bundle="b", exit_job_id="j1")
+        assert payload["task_id"] == "t1"
+        assert payload["goal"] == "g"
+        assert payload["bundle"] == "b"
+        assert payload["exit_job_id"] == "j1"
+
+    def test_task_completed_optional_fields(self):
+        payload = ev.task_completed(task_id="t1")
+        assert payload["task_id"] == "t1"
+        assert payload["goal"] == ""  # default empty string
+        assert payload["bundle"] == ""  # default empty string
+
+    def test_task_failed_creates_correct_payload(self):
+        payload = ev.task_failed(task_id="t1", goal="g", bundle="b", exit_job_id="j1")
+        assert payload["task_id"] == "t1"
+        assert payload["goal"] == "g"
+        assert payload["bundle"] == "b"
+        assert payload["exit_job_id"] == "j1"
+
+    def test_task_failed_optional_fields(self):
+        payload = ev.task_failed(task_id="t1")
+        assert payload["task_id"] == "t1"
+        assert payload["goal"] == ""  # default empty string
+        assert payload["bundle"] == ""  # default empty string
+
+    def test_task_pending_data_model_exists(self):
+        assert hasattr(ev, "TaskPendingData")
+
+    def test_orchestrator_task_pending_constant_exists(self):
+        assert hasattr(ev.EventTypes, "ORCHESTRATOR_TASK_PENDING")
+        assert ev.EventTypes.ORCHESTRATOR_TASK_PENDING == "orchestrator.task.pending"

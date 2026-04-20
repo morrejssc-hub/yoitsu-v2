@@ -131,68 +131,12 @@ _spawn_job.__tool_schema__ = {  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
-# Built-in: spawn_task — request a new independent task
-# ---------------------------------------------------------------------------
-
-def _spawn_task(
-    tasks: list, emitter: object, job_id: str
-) -> ToolResult:
-    """Request spawning of new independent tasks.
-
-    Emits agent.task.requested with a full `tasks` list including goal, role,
-    bundle_url, and target_repo.
-    """
-    if not isinstance(tasks, list):
-        return ToolResult(success=False, output="spawn_task(): tasks must be a list", kind="argument_error")
-
-    from runner.emit import TraceEmitter
-    if isinstance(emitter, TraceEmitter):
-        emitter.emit_event("agent.task.requested", job_id=job_id, data={"tasks": tasks})
-
-    return ToolResult(
-        success=True,
-        output=f"Spawn request submitted for {len(tasks)} new task(s).",
-    )
-
-
-_spawn_task.__is_tool__ = True  # type: ignore[attr-defined]
-_spawn_task.__tool_schema__ = {  # type: ignore[attr-defined]
-    "type": "function",
-    "function": {
-        "name": "spawn_task",
-        "description": "Request spawning of new independent tasks with full spec (goal, role, bundle_url, target_repo).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "tasks": {
-                    "type": "array",
-                    "description": "List of tasks to spawn",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "goal": {"type": "string"},
-                            "role": {"type": "string"},
-                            "bundle_url": {"type": "string"},
-                            "target_repo": {"type": "string"},
-                        },
-                        "required": ["goal", "role"],
-                    },
-                },
-            },
-            "required": ["tasks"],
-        },
-    },
-}
-
-
-# ---------------------------------------------------------------------------
 # Built-in registry
 # ---------------------------------------------------------------------------
 
 BUILTIN_TOOLS: dict[str, Callable] = {
     "bash": _bash,
     "spawn_job": _spawn_job,
-    "spawn_task": _spawn_task,
 }
 
 
