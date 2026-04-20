@@ -49,6 +49,7 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 - [ ] Extract `pr_url` from `git.pr_opened` events in orchestrator apply()
 - [ ] Maintain `pr_url → job_id` index
 - [ ] Add `_handle_pr_event()` handler (log + emit events; resolver spawning deferred to Phase 4)
+- [ ] Add targeted Trenni tests for PR URL indexing and ingress webhook routing
 
 ### Step 5: Create deployment quadlet
 **Status:** ⬜ Not Started
@@ -78,3 +79,4 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 | 2026-04-20 15:17 | Review R001 | plan Step 3: UNKNOWN |
 | 2026-04-20 15:19 | Review R001 | plan Step 3: UNKNOWN |
 | 2026-04-20 15:21 | Review R001 | code Step 3: UNKNOWN |
+| 2026-04-20 15:23 | Review R001 | code Step 3: APPROVE |
