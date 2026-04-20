@@ -13,4 +13,5 @@ members = [
     "runner",
     "coordinator",
     "trenni",
+    "monitor",
 ]

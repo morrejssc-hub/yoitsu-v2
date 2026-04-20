@@ -76,7 +76,7 @@ def commit_all_changes(
         head_commit = repo.get(repo.head.target)
         if head_commit and str(tree) == str(head_commit.tree.id):
             # No new changes to commit, but agent may have committed manually
-            # Return existing HEAD SHA for require_commit validation
+            # Return existing HEAD SHA so caller sees the effective commit
             return head_sha
 
     author = pygit2.Signature(author_name, author_email)

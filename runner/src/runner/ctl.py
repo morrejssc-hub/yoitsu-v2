@@ -55,6 +55,29 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Filter by task ID")
     p_jobs.add_argument("--limit", type=int, default=20)
 
+    # tail
+    p_tail = sub.add_parser("tail", help="Stream Pasloe events live")
+    p_tail.add_argument("--since", default="now", metavar="SPEC",
+                        help="Start time: 'now', '-10m', '-1h', or ISO timestamp (default: now)")
+    p_tail.add_argument("--poll", type=float, default=1.0, metavar="SEC",
+                        help="Poll interval in seconds (default: 1.0)")
+    p_tail.add_argument("--task", default="", metavar="ID",
+                        help="Filter by task ID (client-side)")
+    p_tail.add_argument("--job", default="", metavar="ID",
+                        help="Filter by job ID (client-side)")
+    p_tail.add_argument("--layer", action="append", default=[], metavar="NAME",
+                        help="Show only this layer (repeatable): supervisor, coordinator, agent, …")
+    p_tail.add_argument("--domain", action="append", default=[], metavar="NAME",
+                        help="Show only this domain (repeatable): job, llm, tool, analyzer, …")
+    p_tail.add_argument("--type-prefix", default="", metavar="PREFIX",
+                        help="Server-side type_prefix filter (reduces network traffic)")
+    p_tail.add_argument("--exclude", action="append", default=[], metavar="PREFIX",
+                        help="Exclude event type prefix (repeatable, client-side)")
+    p_tail.add_argument("--raw", action="store_true",
+                        help="Print raw JSON (one event per line, for piping to jq)")
+    p_tail.add_argument("--no-color", action="store_true",
+                        help="Disable ANSI colors")
+
     return parser
 
 
@@ -176,6 +199,10 @@ def main(argv: list[str] | None = None) -> int:
     logger.add(sys.stderr, level="WARNING", format="{level}: {message}")
 
     client = PasloeClient(args.pasloe_url, source_id="yoitsu-ctl")
+
+    if args.command == "tail":
+        from runner.tail import tail
+        return tail(args)
 
     try:
         if args.command == "submit":

@@ -1,0 +1,18 @@
+[project]
+name = "monitor"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+    "pydantic-settings>=2.7",
+    "python-dotenv",
+]
+
+[project.scripts]
+monitor-ui = "monitor.app:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"

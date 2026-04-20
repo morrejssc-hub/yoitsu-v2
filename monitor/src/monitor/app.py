@@ -1,0 +1,112 @@
+"""Yoitsu Monitor — FastAPI app with SSE stream + Pasloe proxy."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from monitor.broadcaster import Broadcaster
+from monitor.proxy import PasloeProxy
+from monitor.settings import settings
+
+logger = logging.getLogger(__name__)
+
+_broadcaster: Broadcaster | None = None
+_proxy: PasloeProxy | None = None
+
+STATIC_DIR = Path(__file__).parent.parent.parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _broadcaster, _proxy
+    _broadcaster = Broadcaster(settings.pasloe_url)
+    _proxy = PasloeProxy(settings.pasloe_url)
+    await _broadcaster.start()
+    logger.info("Monitor started (pasloe=%s)", settings.pasloe_url)
+    yield
+    await _broadcaster.stop()
+    await _proxy.aclose()
+
+
+app = FastAPI(title="Yoitsu Monitor", lifespan=lifespan)
+
+
+@app.get("/stream")
+async def stream(request: Request):
+    assert _broadcaster is not None
+    q = _broadcaster.subscribe()
+
+    async def generator():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=5.0)
+                    yield f"data: {msg}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            _broadcaster.unsubscribe(q)
+
+    return StreamingResponse(
+        generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/tasks")
+async def api_tasks(since: str | None = None, limit: int = 200):
+    assert _proxy is not None
+    return await _proxy.get("/tasks", {"since": since, "limit": limit})
+
+
+@app.get("/api/jobs")
+async def api_jobs(task_id: str | None = None, since: str | None = None, limit: int = 100):
+    assert _proxy is not None
+    return await _proxy.get("/jobs", {"task_id": task_id, "since": since, "limit": limit})
+
+
+@app.get("/api/jobs/{job_id}/terminal")
+async def api_job_terminal(job_id: str):
+    assert _proxy is not None
+    return await _proxy.get(f"/jobs/{job_id}/terminal", {})
+
+
+@app.get("/api/events")
+async def api_events(
+    job_id: str | None = None,
+    type_prefix: str | None = None,
+    since: str | None = None,
+    cursor: str | None = None,
+    limit: int = 500,
+):
+    assert _proxy is not None
+    return await _proxy.get("/events", {
+        "job_id": job_id,
+        "type_prefix": type_prefix,
+        "since": since,
+        "cursor": cursor,
+        "limit": limit,
+    })
+
+
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    uvicorn.run("monitor.app:app", host="0.0.0.0", port=settings.port, reload=False)
+
+
+if __name__ == "__main__":
+    main()

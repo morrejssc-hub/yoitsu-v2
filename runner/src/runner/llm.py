@@ -56,6 +56,7 @@ class LLMClient:
         self.total_iterations = 0
         self.total_input_tokens = 0
         self.total_output_tokens = 0
+        self._prev_messages_count = 0  # tracks delta for incremental request logging
 
     def call(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
         """Make one LLM call. Emits traces. Raises IterationLimitReached if over budget."""
@@ -82,14 +83,20 @@ class LLMClient:
         from runner.emit import TraceEmitter
         emitter = self._emitter if isinstance(self._emitter, TraceEmitter) else None
 
-        # Emit llm.request trace
+        # Emit llm.request trace — incremental: only new messages since last call,
+        # tool results and pure-tool-call assistant turns stripped (too large, low signal)
+        new_msgs = _extract_text_messages(messages[self._prev_messages_count:])
+        self._prev_messages_count = len(messages)
         if emitter:
-            emitter.emit_event("agent.llm.request", job_id=self._job_id, data={
+            data: dict = {
                 "model": self._config.model,
                 "messages_count": len(messages),
                 "tools_count": len(oai_tools),
                 "iteration": self.total_iterations,
-            })
+            }
+            if new_msgs:
+                data["new_messages"] = new_msgs
+            emitter.emit_event("agent.llm.request", job_id=self._job_id, data=data)
 
         # Call with retry
         start_ns = time.monotonic_ns()
@@ -134,15 +141,18 @@ class LLMClient:
                 for tc in msg.tool_calls
             ]
 
-        # Emit llm.response trace
+        # Emit llm.response trace — text content only, tool_calls excluded
         if emitter:
-            emitter.emit_event("agent.llm.response", job_id=self._job_id, data={
+            resp_data: dict = {
                 "model": self._config.model,
                 "finish_reason": finish_reason,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "duration_ms": duration_ms,
-            })
+            }
+            if isinstance(msg.content, str) and msg.content:
+                resp_data["response_text"] = msg.content
+            emitter.emit_event("agent.llm.response", job_id=self._job_id, data=resp_data)
 
         text = msg.content if isinstance(msg.content, str) else None
         logger.debug(
@@ -187,3 +197,25 @@ class LLMClient:
                 else:
                     raise
         raise last_exc  # type: ignore[misc]
+
+
+def _extract_text_messages(msgs: list[dict]) -> list[dict]:
+    """Return only human-readable messages from a delta slice.
+
+    Drops role=tool (tool results, often large) and role=assistant messages
+    that have no text content (pure tool_call turns). Keeps system/user as-is,
+    and assistant messages that carry text (thinking/planning narration).
+    """
+    result = []
+    for m in msgs:
+        role = m.get("role", "")
+        if role == "tool":
+            continue
+        if role == "assistant":
+            content = m.get("content")
+            if content and isinstance(content, str):
+                result.append({"role": "assistant", "content": content})
+            # pure tool-call turns (content=None) are skipped
+        else:
+            result.append(m)
+    return result

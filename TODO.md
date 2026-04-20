@@ -103,3 +103,37 @@ bundle 是独立 repo，需要在 bundle repo 内单独提 PR：
 ## 5. Trenni Lifecycle
 
 start/pause/resume/stop
+
+---
+
+## 6. Task 级事实验证层（evaluator / analyzer 幻觉兜底）
+
+**动机**
+
+Pipeline 已移除 `require_commit` 硬 gate —— agent clean stop 即 job 成功。这让"已完成所以不 commit"这类幂等 run 不再误判，但也把"agent 声称完成实际没做"这类幻觉的判定责任完全挪到了上层。
+
+目前闭环缺口：implementer 说"已实施"但文件根本不存在 / 内容不对 → job 成功 → 下游 worker 才会踩到。虽然 observation→optimizer→implementer 的链路能最终发现，但错误点离原因太远，排障成本高。
+
+**设想方案**
+
+任一：
+- 新增 `evaluator` role，在 implementer 完成后自动 spawn，按 PROPOSAL 验证文件存在 + 内容符合描述，不符时发 `evaluator.verification.failed` 事件
+- 把验证合并进 analyzer（`observations/*.py`），利用现有 observation 管线，无需新 role
+- Coordinator capability 层在 finalize 时做轻量断言（比如"workspace HEAD 相比 clone 时必须有 diff"），但这会回到 `require_commit` 的老路，慎用
+
+**暂缓原因**
+
+- 当前系统 analyzer 机制已在，优先完善 analyzer 路径而非新增 role
+- 需先跑几轮真实 smoke 看幻觉到底多频繁，再决定投入方式
+- evaluator 会再加一层 job 数/延迟成本，需要权衡
+
+**重新考虑触发**
+
+- smoke test 出现 implementer 假完成导致 worker 级失败；
+- 或 orchestrator 任务链路收敛慢（幻觉重试成本过高）；
+- 或 bundle 作者主动要求对 implementer 产物做结构化校验。
+
+**当前如何不被绊倒**
+
+- prompt 里要求 implementer 完成前 `cat` + `git log` 自验证（已是现状）；
+- 下游 worker 的失败事件里带上"读不到预期文件"的具体原因，便于事后定位。

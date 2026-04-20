@@ -145,12 +145,6 @@ def run_pipeline(config: RunnerConfig) -> None:
 
         git_ref = _try_git_commit(workspace, config, job_id)
 
-        # Check hallucination gate: require_commit enforced here
-        if spec.require_commit and not git_ref:
-            raise RuntimeError(
-                f"Role '{config.role}' requires a git commit (require_commit=True) but none was produced"
-            )
-
         summary = result.get("summary", "")
         emitter.emit_event("agent.job.completed", job_id=job_id, data={
             "job_id": job_id,
