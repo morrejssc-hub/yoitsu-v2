@@ -553,7 +553,59 @@ class Orchestrator:
             head_sha=str(data.get("head_sha") or ""),
             failure_excerpt=data.get("failure_excerpt"),
         )))
+
+        if kind in {"ci_failed", "pr_conflict"}:
+            self._spawn_resolver_job(job, pr_url=pr_url, kind=kind, failure_excerpt=data.get("failure_excerpt"))
+
         logger.info("Processed PR webhook", job_id=job_id, pr_url=pr_url, kind=kind)
+
+    def _spawn_resolver_job(
+        self,
+        job: JobState,
+        *,
+        pr_url: str,
+        kind: str,
+        failure_excerpt: object | None,
+    ) -> None:
+        resolver_job_id = self._stable_id(
+            "job",
+            "resolver",
+            job.task_id,
+            job.job_id,
+            kind,
+            str(failure_excerpt or ""),
+        )
+        if resolver_job_id in self.state.jobs:
+            return
+
+        goal_lines = [
+            f"Resolve PR issue for {pr_url}",
+            f"kind={kind}",
+            f"pr_url={pr_url}",
+            "base_branch=main",
+            f"original_job_id={job.job_id}",
+            f"existing_branch=job/{job.job_id}",
+        ]
+        if failure_excerpt:
+            goal_lines.append(f"failure_excerpt={failure_excerpt}")
+        goal = "\n".join(goal_lines)
+
+        add_job_to_state(
+            self.state,
+            job_id=resolver_job_id,
+            task_id=job.task_id,
+            role="resolver",
+            bundle_url=job.bundle_url,
+            workspace_repo=job.workspace_repo,
+            goal=goal,
+        )
+        self._emit("supervisor.job.queued", {
+            "job_id": resolver_job_id,
+            "task_id": job.task_id,
+            "role": "resolver",
+            "queued_at": self.state.jobs[resolver_job_id]._queued_at,
+        })
+        self.state.jobs[resolver_job_id]._seen_events.add("supervisor.job.queued")
 
     def _handle_trigger(self, event: dict) -> None:
         """Create Task + root Job for a trigger event (idempotent)."""

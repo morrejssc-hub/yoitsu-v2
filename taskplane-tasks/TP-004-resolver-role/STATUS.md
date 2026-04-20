@@ -46,10 +46,10 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 - [x] Implement `git_rebase_onto()` using subprocess
 
 ### Step 5: Extend orchestrator to spawn resolver jobs
-**Status:** ⬜ Not Started
+**Status:** ✅ Complete
 
-- [ ] Extend `_handle_pr_event()` to spawn resolver on ci_failed/pr_conflict
-- [ ] Handle pr_merged → mark task completed
+- [x] Extend `_handle_pr_event()` to spawn resolver on ci_failed/pr_conflict
+- [x] Handle pr_merged → mark task completed
 
 ### Step 6: Testing & Verification
 **Status:** ⬜ Not Started
