@@ -42,7 +42,7 @@ def git_push(
     repo_path: Path,
     remote_url: str,
     *,
-    branch: str = "main",
+    branch: str,
     author_name: str = "Yoitsu Coordinator",
     author_email: str = "coordinator@yoitsu.local",
 ) -> None:
