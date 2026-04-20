@@ -11,19 +11,20 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 ### Step 1: Add roles section to bundle.yaml
 **Status:** ✅ Complete
 **Iteration:** 1
-**Current Step:** Step 1: Add roles section to bundle.yaml
+**Current Step:** Step 2: Create resolver prompt
 **Last Updated:** 2026-04-20
 
 - [x] Add `roles.names` with [worker, optimizer, implementer, resolver]
 - [x] Set `default_entry: worker`, `default_exit: worker`
 
 ### Step 2: Create resolver prompt
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
 
 - [ ] Create `factorio-bundle/prompts/resolver.md`
+- [ ] Add `factorio-bundle/roles/resolver.py` so the resolver role is loadable
 - [ ] Document Stage A (mechanical rebase) workflow
 - [ ] Document Stage B (LLM-assisted, constrained editing) workflow
-- [ ] Define exit conditions and constraints
+- [ ] Define exit conditions and constraints using existing runner behavior only
 
 ### Step 3: Role-specific git capability setup
 **Status:** ⬜ Not Started
@@ -54,6 +55,7 @@ Implement resolver role for automated PR conflict/CI failure resolution.
 
 | Step | Discovery | Impact |
 |------|-----------|--------|
-| — | — | — |
+| 2 | Resolver needs a dedicated `roles/resolver.py` module; prompt file alone is not loadable by runner. | Expanded Step 2 scope to include role wiring. |
 
 | 2026-04-20 15:52 | Task started | Runtime V2 lane-runner execution |
+| 2026-04-20 15:54 | Review R001 | plan Step 2: UNKNOWN |
