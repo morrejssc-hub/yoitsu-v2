@@ -9,9 +9,9 @@ ContainerName=yoitsu-v2-ingress
 Image=localhost/yoitsu-v2-ingress:dev
 Pull=never
 
-# Keep ingress outside the yoitsu-v2 pod and publish its webhook port directly.
-# Cloudflare Tunnel terminates TLS upstream and forwards plain HTTP to this listener.
-PublishPort=8090:8090
+# Keep ingress outside the yoitsu-v2 pod on host networking so PASLOE_URL can use
+# the project's normal localhost convention and Cloudflare Tunnel can reach port 8090.
+Network=host
 Environment=PORT=8090
 EnvironmentFile=%h/.config/containers/systemd/yoitsu-v2/ingress.env
 LogDriver=journald

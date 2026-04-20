@@ -60,7 +60,7 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 
 - [x] Create `deploy/quadlet/yoitsu-v2-ingress.container`
 - [x] Make ingress quadlet reach Pasloe with the project's localhost deployment convention
-- [ ] Re-simplify `ingress/src/ingress/app.py` to a single minimal webhook forwarder per supervisor directive
+- [x] Re-simplify `ingress/src/ingress/app.py` to a single minimal webhook forwarder per supervisor directive
 
 ### Step 6: Testing & Verification
 **Status:** ⬜ Not Started

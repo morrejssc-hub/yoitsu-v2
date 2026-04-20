@@ -10,48 +10,32 @@ from fastapi import FastAPI, HTTPException, Request, status
 
 from yoitsu_contracts.events import EventTypes, IngressGithubReceivedData
 
-INGRESS_SOURCE_ID = "ingress.github-webhook"
-
 app = FastAPI(title="Yoitsu Ingress")
 
 
-def _mapped_event(event_name: str, payload: dict, delivery_id: str) -> dict | None:
+def _map_event(event_name: str, payload: dict, delivery_id: str) -> dict | None:
     data = None
     if event_name == "pull_request":
         pr = payload.get("pull_request") or {}
         pr_url = pr.get("html_url") or pr.get("url") or ""
-        if not pr_url:
-            return None
-        if payload.get("action") == "closed":
-            head = pr.get("head") or {}
-            data = {
-                "kind": "pr_merged" if pr.get("merged") else "pr_abandoned",
-                "pr_url": pr_url,
-                "head_sha": head.get("sha") or "",
-            }
-        elif payload.get("action") == "synchronize" and pr.get("mergeable") is False:
-            head = pr.get("head") or {}
-            data = {"kind": "pr_conflict", "pr_url": pr_url, "head_sha": head.get("sha") or ""}
+        head_sha = (pr.get("head") or {}).get("sha") or ""
+        if payload.get("action") == "closed" and pr_url:
+            data = {"kind": "pr_merged" if pr.get("merged") else "pr_abandoned", "pr_url": pr_url, "head_sha": head_sha}
+        elif payload.get("action") == "synchronize" and pr.get("mergeable") is False and pr_url:
+            data = {"kind": "pr_conflict", "pr_url": pr_url, "head_sha": head_sha}
     elif event_name == "check_suite":
         suite = payload.get("check_suite") or {}
         prs = suite.get("pull_requests") or []
         if payload.get("action") == "completed" and suite.get("conclusion") == "failure" and len(prs) == 1:
             pr_url = prs[0].get("html_url") or prs[0].get("url") or ""
             if pr_url:
-                data = {
-                    "kind": "ci_failed",
-                    "pr_url": pr_url,
-                    "head_sha": suite.get("head_sha") or "",
-                    "failure_excerpt": suite.get("conclusion") or "failure",
-                }
-    if not data:
+                data = {"kind": "ci_failed", "pr_url": pr_url, "head_sha": suite.get("head_sha") or "", "failure_excerpt": suite.get("conclusion") or "failure"}
+    if data is None:
         return None
     return {
-        "source_id": INGRESS_SOURCE_ID,
+        "source_id": "ingress.github-webhook",
         "type": EventTypes.INGRESS_GITHUB_RECEIVED,
-        "data": IngressGithubReceivedData(
-            **data, delivery_id=delivery_id, github_event=event_name
-        ).model_dump(exclude_none=False),
+        "data": IngressGithubReceivedData(**data, github_event=event_name, delivery_id=delivery_id).model_dump(exclude_none=False),
     }
 
 
@@ -59,15 +43,13 @@ def _mapped_event(event_name: str, payload: dict, delivery_id: str) -> dict | No
 async def github_webhook(request: Request) -> dict[str, str]:
     body = await request.body()
     secret = os.environ["GITHUB_WEBHOOK_SECRET"]
-    signature = request.headers.get("x-hub-signature-256", "")
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, signature):
+    if not hmac.compare_digest(expected, request.headers.get("x-hub-signature-256", "")):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
 
-    payload = await request.json()
-    event = _mapped_event(
+    event = _map_event(
         request.headers.get("x-github-event", ""),
-        payload,
+        await request.json(),
         request.headers.get("x-github-delivery", ""),
     )
     if event is None:
@@ -75,7 +57,8 @@ async def github_webhook(request: Request) -> dict[str, str]:
 
     async with httpx.AsyncClient(base_url=os.environ["PASLOE_URL"].rstrip("/")) as client:
         response = await client.post("/events", json=event)
-        response.raise_for_status()
+    if response.status_code >= 400:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Pasloe forwarding failed")
     return {"status": "forwarded"}
 
 
