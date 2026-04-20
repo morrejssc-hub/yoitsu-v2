@@ -31,6 +31,8 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 - [x] Handle ambiguous GitHub payloads by logging/dropping unresolved PR notifications
 - [x] Forward events to Pasloe `POST /events`
 - [x] Use a fixed ingress source ID and synchronous Pasloe error handling
+- [ ] Emit PR webhook notifications under a dedicated ingress event type to avoid trigger collisions
+- [ ] Drop `pull_request` notifications that cannot produce a concrete PR URL
 
 ### Step 3: Add new event types to contracts
 **Status:** ⬜ Not Started
@@ -62,10 +64,11 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 
 | Step | Discovery | Impact |
 |------|-----------|--------|
-| — | — | — |
+| 2 | `trigger.external.received` is already consumed as a task trigger in Trenni, so ingress PR notifications need a distinct event type until the consumer path is updated. | Adjust Step 2/4 integration to use dedicated ingress event routing. |
 
 | 2026-04-20 14:59 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 15:02 | Review R001 | plan Step 1: APPROVE |
 | 2026-04-20 15:06 | Review R001 | code Step 1: APPROVE |
 | 2026-04-20 15:08 | Review R001 | plan Step 2: APPROVE |
 | 2026-04-20 15:10 | Review R001 | plan Step 2: UNKNOWN |
+| 2026-04-20 15:13 | Review R001 | code Step 2: UNKNOWN |
