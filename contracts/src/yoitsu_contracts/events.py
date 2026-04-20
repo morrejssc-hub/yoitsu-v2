@@ -29,6 +29,9 @@ class EventTypes:
     TRIGGER_MANUAL_RECEIVED = "trigger.manual.received"
     TRIGGER_EXTERNAL_RECEIVED = "trigger.external.received"
 
+    # Ingress layer
+    INGRESS_GITHUB_RECEIVED = "ingress.github.received"
+
     # Bundle / trigger rejection (fail-fast validation)
     TRENNI_BUNDLE_REJECTED = "trenni.bundle.rejected"
     TRIGGER_REJECTED = "trigger.validation.rejected"
@@ -44,6 +47,7 @@ class EventTypes:
     ORCHESTRATOR_TASK_COMPLETED = "orchestrator.task.completed"
     ORCHESTRATOR_TASK_FAILED = "orchestrator.task.failed"
     ORCHESTRATOR_TASK_PENDING = "orchestrator.task.pending"  # Per §2.6: exit job failed
+    ORCHESTRATOR_PR_UPDATED = "orchestrator.pr.updated"
 
     # Supervisor layer (Trenni, Pod lifecycle)
     SUPERVISOR_JOB_QUEUED = "supervisor.job.queued"
@@ -97,6 +101,30 @@ class TriggerManualData(BaseModel):
     bundle_url: str
     role: str = "worker"
     task_id: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+PrUpdateKind = Literal["pr_merged", "pr_abandoned", "ci_failed", "pr_conflict"]
+
+
+class IngressGithubReceivedData(BaseModel):
+    kind: PrUpdateKind
+    pr_url: str
+    head_sha: str = ""
+    failure_excerpt: str | None = None
+    delivery_id: str = ""
+    github_event: str = ""
+
+    model_config = {"extra": "allow"}
+
+
+class OrchestratorPrUpdatedData(BaseModel):
+    job_id: str
+    pr_url: str
+    kind: PrUpdateKind
+    head_sha: str = ""
+    failure_excerpt: str | None = None
 
     model_config = {"extra": "allow"}
 

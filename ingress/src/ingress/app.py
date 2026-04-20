@@ -16,13 +16,14 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 
+from yoitsu_contracts.events import EventTypes, IngressGithubReceivedData
+
 logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 1_000_000
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_REQUESTS = 60
 INGRESS_SOURCE_ID = "ingress.github-webhook"
-INGRESS_EVENT_TYPE = "ingress.github.received"
 PASLOE_APPEND_TIMEOUT_SECONDS = 10.0
 
 _rate_limit_buckets: dict[str, Deque[float]] = defaultdict(deque)
@@ -179,12 +180,15 @@ def _map_github_event(event_name: str, payload: Mapping[str, Any], delivery_id: 
     if mapped is None:
         return None
 
-    mapped["delivery_id"] = delivery_id
-    mapped["github_event"] = event_name
+    data = IngressGithubReceivedData(
+        **mapped,
+        delivery_id=delivery_id,
+        github_event=event_name,
+    ).model_dump(exclude_none=False)
     return {
         "source_id": INGRESS_SOURCE_ID,
-        "type": INGRESS_EVENT_TYPE,
-        "data": mapped,
+        "type": EventTypes.INGRESS_GITHUB_RECEIVED,
+        "data": data,
     }
 
 
