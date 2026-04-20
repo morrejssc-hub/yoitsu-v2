@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from coordinator import git_ops
+
+
+@pytest.mark.parametrize(
+    ("remote_url", "expected"),
+    [
+        ("https://github.com/acme/widgets.git", ("acme", "widgets")),
+        ("git@github.com:acme/widgets.git", ("acme", "widgets")),
+        ("ssh://git@github.com/acme/widgets.git", ("acme", "widgets")),
+    ],
+)
+def test_parse_github_remote_supports_common_formats(
+    remote_url: str,
+    expected: tuple[str, str],
+) -> None:
+    assert git_ops.parse_github_remote(remote_url) == expected
+
+
+def test_parse_github_remote_rejects_non_github_url() -> None:
+    with pytest.raises(ValueError, match="Unsupported GitHub remote URL"):
+        git_ops.parse_github_remote("https://gitlab.com/acme/widgets.git")
+
+
+def test_create_pull_request_posts_expected_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["auth"] = request.headers["Authorization"]
+        captured["body"] = request.read().decode()
+        return httpx.Response(
+            201,
+            json={
+                "url": "https://api.github.com/repos/acme/widgets/pulls/7",
+                "number": 7,
+                "html_url": "https://github.com/acme/widgets/pull/7",
+                "node_id": "PR_kwDOAAABCD",
+            },
+        )
+
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-token")
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.github.com")
+    monkeypatch.setattr(httpx, "Client", lambda *args, **kwargs: client)
+
+    pr = git_ops.create_pull_request(
+        remote_url="git@github.com:acme/widgets.git",
+        head="job/job-123",
+        base="main",
+        title="[job-123] Automated changes",
+        body="Summary",
+    )
+
+    assert pr["number"] == 7
+    assert pr["html_url"] == "https://github.com/acme/widgets/pull/7"
+    assert captured["path"] == "/repos/acme/widgets/pulls"
+    assert captured["auth"] == "Bearer secret-token"
+    assert '"head":"job/job-123"' in captured["body"]
+
+
+def test_enable_pr_auto_merge_posts_graphql_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["auth"] = request.headers["Authorization"]
+        captured["body"] = request.read().decode()
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "enablePullRequestAutoMerge": {
+                        "pullRequest": {
+                            "id": "PR_kwDOAAABCD",
+                            "autoMergeRequest": {
+                                "enabledAt": "2026-04-20T00:00:00Z",
+                                "mergeMethod": "SQUASH",
+                            },
+                        }
+                    }
+                }
+            },
+        )
+
+    monkeypatch.setenv("GITHUB_TOKEN", "secret-token")
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="https://api.github.com")
+    monkeypatch.setattr(httpx, "Client", lambda *args, **kwargs: client)
+
+    result = git_ops.enable_pr_auto_merge("PR_kwDOAAABCD")
+
+    assert captured["path"] == "/graphql"
+    assert captured["auth"] == "Bearer secret-token"
+    assert '"pullRequestId":"PR_kwDOAAABCD"' in captured["body"]
+    assert result["pullRequest"]["autoMergeRequest"]["mergeMethod"] == "SQUASH"

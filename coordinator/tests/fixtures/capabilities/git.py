@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 
-from coordinator.git_ops import git_checkout_work_branch
+from coordinator.git_ops import create_pull_request, git_checkout_work_branch
 from yoitsu_contracts.capability import CapabilityContext, CapabilityResult, EventSpec
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,7 @@ def finalize(ctx: CapabilityContext) -> CapabilityResult:
         ))
         return CapabilityResult(ok=True, events=events)
 
+    branch_name = f"job/{ctx.job_id}"
     events.append(EventSpec(
         type="coordinator.capability.completed",
         data={
@@ -93,6 +94,31 @@ def finalize(ctx: CapabilityContext) -> CapabilityResult:
             "details": {
                 "action": "pushed",
                 "workspace_repo": ctx.workspace_repo,
+                "branch": branch_name,
+            },
+        },
+    ))
+
+    pr = create_pull_request(
+        remote_url=ctx.workspace_repo,
+        head=branch_name,
+        base="main",
+        title=f"[{ctx.job_id}] Automated changes",
+        body=(ctx.agent_result.summary if ctx.agent_result else "Automated changes from coordinator job."),
+    )
+    events.append(EventSpec(
+        type="coordinator.capability.completed",
+        data={
+            "job_id": ctx.job_id,
+            "name": "git.pr_opened",
+            "phase": "finalize",
+            "pr_url": pr["html_url"],
+            "pr_number": pr["number"],
+            "details": {
+                "action": "pr_opened",
+                "workspace_repo": ctx.workspace_repo,
+                "branch": branch_name,
+                "base": "main",
             },
         },
     ))

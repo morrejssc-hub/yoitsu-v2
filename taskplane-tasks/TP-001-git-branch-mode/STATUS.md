@@ -19,15 +19,15 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 - [x] Verify `git_checkout_work_branch` handles edge cases (unborn repo)
 
 ### Step 2: Modify finalize() to push to job branch and create PR
-**Status:** 🟡 In Progress
+**Status:** ✅ Complete
 
-- [ ] Change push branch from `"main"` to `f"job/{ctx.job_id}"`
-- [ ] Call `create_pull_request()` after successful push
-- [ ] Emit `git.pr_opened` event with pr_url, pr_number
-- [ ] Keep existing `git.pushed` event (updated for job branch)
+- [x] Change push branch from `"main"` to `f"job/{ctx.job_id}"`
+- [x] Call `create_pull_request()` after successful push
+- [x] Emit `git.pr_opened` event with pr_url, pr_number
+- [x] Keep existing `git.pushed` event (updated for job branch)
 
 ### Step 3: Add create_pull_request() and enable_pr_auto_merge() to git_ops.py
-**Status:** ⬜ Not Started
+**Status:** 🟡 In Progress
 
 - [ ] Implement `create_pull_request()` using httpx + GitHub REST API
 - [ ] Implement `enable_pr_auto_merge()` using GitHub GraphQL
@@ -55,3 +55,4 @@ Fix parallel push conflict by switching git capability to per-job branch + PR wo
 
 | 2026-04-20 14:33 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 14:36 | Review R001 | plan Step 1: APPROVE |
+| 2026-04-20 14:42 | Review R001 | plan Step 2: APPROVE |

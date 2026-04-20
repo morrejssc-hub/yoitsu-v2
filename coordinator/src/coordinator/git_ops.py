@@ -1,11 +1,18 @@
-"""Git operations for the Coordinator: clone and push remote repos."""
+"""Git operations for the Coordinator: clone, branch, push, and PR helpers."""
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
+import httpx
 import pygit2
 from loguru import logger
+
+_GITHUB_REPO_PATTERN = re.compile(
+    r"(?:github\.com[:/]|ssh://git@github\.com/)(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?$"
+)
 
 
 def git_clone(url: str, dest: str, *, branch: str = "main") -> Path:
@@ -21,7 +28,7 @@ def git_clone(url: str, dest: str, *, branch: str = "main") -> Path:
 
     callbacks = pygit2.RemoteCallbacks(credentials=_make_credentials(url))
     logger.info(f"Cloning {clone_url} → {dest}")
-    repo = pygit2.clone_repository(
+    pygit2.clone_repository(
         clone_url,
         str(dest_path),
         checkout_branch=branch,
@@ -79,6 +86,81 @@ def git_checkout_work_branch(repo_path: Path, job_id: str) -> str:
     return branch_name
 
 
+def create_pull_request(
+    remote_url: str,
+    head: str,
+    base: str,
+    title: str,
+    body: str,
+) -> dict[str, str | int]:
+    """Create a GitHub pull request for the pushed work branch."""
+    owner, repo = parse_github_remote(remote_url)
+    with httpx.Client(base_url="https://api.github.com", timeout=30.0) as client:
+        response = client.post(
+            f"/repos/{owner}/{repo}/pulls",
+            headers=_github_headers(),
+            json={
+                "title": title,
+                "body": body,
+                "head": head,
+                "base": base,
+            },
+        )
+        response.raise_for_status()
+    payload = response.json()
+    return {
+        "url": payload["url"],
+        "number": payload["number"],
+        "html_url": payload["html_url"],
+        "node_id": payload["node_id"],
+    }
+
+
+def enable_pr_auto_merge(pr_node_id: str, merge_method: str = "SQUASH") -> dict[str, object]:
+    """Enable GitHub auto-merge for a pull request via GraphQL."""
+    mutation = """
+    mutation EnableAutoMerge($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+      enablePullRequestAutoMerge(input: {
+        pullRequestId: $pullRequestId,
+        mergeMethod: $mergeMethod
+      }) {
+        pullRequest {
+          id
+          autoMergeRequest {
+            enabledAt
+            mergeMethod
+          }
+        }
+      }
+    }
+    """
+    with httpx.Client(base_url="https://api.github.com", timeout=30.0) as client:
+        response = client.post(
+            "/graphql",
+            headers=_github_headers(),
+            json={
+                "query": mutation,
+                "variables": {
+                    "pullRequestId": pr_node_id,
+                    "mergeMethod": merge_method.upper(),
+                },
+            },
+        )
+        response.raise_for_status()
+    payload = response.json()
+    if payload.get("errors"):
+        raise RuntimeError(f"GitHub auto-merge failed: {payload['errors']}")
+    return payload["data"]["enablePullRequestAutoMerge"]
+
+
+def parse_github_remote(remote_url: str) -> tuple[str, str]:
+    """Extract (owner, repo) from HTTPS or SSH GitHub remotes."""
+    match = _GITHUB_REPO_PATTERN.search(remote_url)
+    if not match:
+        raise ValueError(f"Unsupported GitHub remote URL: {remote_url}")
+    return match.group("owner"), match.group("repo")
+
+
 def read_head_sha(repo_path: Path) -> str:
     """Return HEAD commit SHA, or '' if not a repo or has no commits."""
     try:
@@ -90,9 +172,19 @@ def read_head_sha(repo_path: Path) -> str:
         return ""
 
 
+def _github_headers() -> dict[str, str]:
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GIT_TOKEN")
+    if not token:
+        raise RuntimeError("GITHUB_TOKEN or GIT_TOKEN is required for GitHub API operations")
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
 def _make_credentials(url: str) -> pygit2.Keypair | pygit2.UserPass | None:
     """Build credentials for the remote URL using environment variables."""
-    import os
     token = os.environ.get("GIT_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and ("https://" in url or "http://" in url):
         return pygit2.UserPass("x-token", token)

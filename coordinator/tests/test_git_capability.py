@@ -6,7 +6,7 @@ used by bundles lives in bundle/capabilities/ and is versioned with bundle SHA.
 from __future__ import annotations
 
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pygit2
 import pytest
@@ -16,8 +16,8 @@ from yoitsu_contracts.capability import (
     CapabilityResult,
     EventSpec,
     load_capabilities,
-    run_capability_setup,
     run_capability_finalize,
+    run_capability_setup,
 )
 
 
@@ -48,6 +48,15 @@ def _init_repo(path: Path) -> pygit2.Repository:
     repo.set_head("refs/heads/main")
     repo.checkout_tree(repo.get(commit_id))
     return repo
+
+
+def _pr_stub(**_: object) -> dict[str, str | int]:
+    return {
+        "url": "https://api.github.com/repos/acme/target/pulls/7",
+        "number": 7,
+        "html_url": "https://github.com/acme/target/pull/7",
+        "node_id": "PR_kwDOAAABCD",
+    }
 
 
 def test_git_fixture_has_setup_and_finalize() -> None:
@@ -119,9 +128,10 @@ def test_git_setup_emits_cloned_event(tmp_path: Path) -> None:
     assert repo.head.shorthand == "job/job-123"
 
 
-def test_git_finalize_pushes_for_worker_role() -> None:
-    """finalize should push for worker role."""
+def test_git_finalize_pushes_for_worker_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """finalize should push for worker role and open a PR."""
     git = _load_git_fixture()
+    monkeypatch.setattr(git, "create_pull_request", _pr_stub)
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
@@ -130,21 +140,28 @@ def test_git_finalize_pushes_for_worker_role() -> None:
         workspace_path=Path("/target"),
         role="worker",
         workspace_repo="git@example.com/target.git",
+        agent_result=SimpleNamespace(summary="Automated summary"),
     )
 
     result = git.finalize(ctx)
     assert result.ok is True
-    assert len(result.events) == 1
-    evt = result.events[0]
-    assert evt.type == "coordinator.capability.completed"
-    assert evt.data["name"] == "git"
-    assert evt.data["phase"] == "finalize"
-    assert evt.data["details"]["action"] == "pushed"
+    assert len(result.events) == 2
+    push_evt, pr_evt = result.events
+    assert push_evt.type == "coordinator.capability.completed"
+    assert push_evt.data["name"] == "git"
+    assert push_evt.data["phase"] == "finalize"
+    assert push_evt.data["details"]["action"] == "pushed"
+    assert push_evt.data["details"]["branch"] == "job/job-123"
+    assert pr_evt.type == "coordinator.capability.completed"
+    assert pr_evt.data["name"] == "git.pr_opened"
+    assert pr_evt.data["pr_url"] == "https://github.com/acme/target/pull/7"
+    assert pr_evt.data["pr_number"] == 7
 
 
-def test_git_finalize_pushes_for_architect_role() -> None:
+def test_git_finalize_pushes_for_architect_role(monkeypatch: pytest.MonkeyPatch) -> None:
     """finalize should push for architect role."""
     git = _load_git_fixture()
+    monkeypatch.setattr(git, "create_pull_request", _pr_stub)
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
@@ -160,6 +177,7 @@ def test_git_finalize_pushes_for_architect_role() -> None:
     evt = result.events[0]
     assert evt.type == "coordinator.capability.completed"
     assert evt.data["details"]["action"] == "pushed"
+    assert evt.data["details"]["branch"] == "job/job-123"
 
 
 def test_git_finalize_skips_push_for_reviewer_role() -> None:
@@ -206,8 +224,6 @@ def test_git_finalize_no_workspace_path() -> None:
 
 def test_load_capabilities_from_bundle() -> None:
     """load_capabilities should load from bundle/capabilities/, not builtin."""
-    # Create a fake bundle path with the fixture as the capability
-    fixture_path = Path(__file__).parent / "fixtures" / "capabilities" / "git.py"
     bundle_path = Path(__file__).parent / "fixtures"
 
     modules = load_capabilities(bundle_path, ["git"])
@@ -237,9 +253,10 @@ def test_run_capability_setup_with_git_fixture(tmp_path: Path) -> None:
     assert events[0].data["details"]["branch"] == "job/job-123"
 
 
-def test_run_capability_finalize_with_git_fixture() -> None:
+def test_run_capability_finalize_with_git_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     """run_capability_finalize should work with git fixture."""
     git = _load_git_fixture()
+    monkeypatch.setattr(git, "create_pull_request", _pr_stub)
     ctx = CapabilityContext(
         job_id="job-123",
         trenni_url="http://trenni:9090",
@@ -248,12 +265,14 @@ def test_run_capability_finalize_with_git_fixture() -> None:
         workspace_path=Path("/target"),
         role="worker",
         workspace_repo="git@example.com/target.git",
+        agent_result=SimpleNamespace(summary="Automated summary"),
     )
 
     events = run_capability_finalize([git], ctx)
-    assert len(events) == 1
+    assert len(events) == 2
     assert events[0].type == "coordinator.capability.completed"
     assert events[0].data["details"]["action"] == "pushed"
+    assert events[1].data["name"] == "git.pr_opened"
 
 
 def test_git_checkout_work_branch_sets_head_for_unborn_repo(tmp_path: Path) -> None:
