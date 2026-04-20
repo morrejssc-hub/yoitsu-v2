@@ -99,3 +99,5 @@ bundle 是 coordinator 的只读加载物，不再在 finalize 阶段 push。wor
 ## ~~7. Git capability 并发 push 冲突~~（Phase 1 已完成，2026-04-20）
 
 git capability 现已切换到每个 job 使用独立 `job/<job_id>` 工作分支，并在 finalize 阶段通过 GitHub API 创建 PR；Coordinator 会把 PR URL 纳入 `published_refs`，避免多个 worker 并发直接 push `main` 时互相冲突。
+
+Phase 1 已完成，branch+PR mode 已生效。若 Phase 3（webhook 事件回流）推进延后，短期 fallback 是在 `git.py` 增加 rebase-retry loop，降低同一基线下多 PR 自动合并/串行落地主分支时的失败率。

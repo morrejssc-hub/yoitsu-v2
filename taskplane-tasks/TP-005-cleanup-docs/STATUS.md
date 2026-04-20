@@ -27,8 +27,8 @@ Cleanup and documentation after branch+PR migration.
 ### Step 3: Update TODO.md
 **Status:** ⬜ Not Started
 
-- [ ] Add Phase 1 completion note
-- [ ] Add short-term fallback note for delayed Phase 3
+- [x] Add Phase 1 completion note
+- [x] Add short-term fallback note for delayed Phase 3
 
 ### Step 4: Update redesign.md
 **Status:** ⬜ Not Started
