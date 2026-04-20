@@ -28,7 +28,9 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 - [ ] Map `pull_request.closed` (merged=false) → `kind=pr_abandoned`
 - [ ] Map `check_suite.completed` (failure) → `kind=ci_failed`
 - [ ] Map `pull_request.synchronize` (mergeable=false) → `kind=pr_conflict`
+- [ ] Handle ambiguous GitHub payloads by logging/dropping unresolved PR notifications
 - [ ] Forward events to Pasloe `POST /events`
+- [ ] Use a fixed ingress source ID and synchronous Pasloe error handling
 
 ### Step 3: Add new event types to contracts
 **Status:** ⬜ Not Started
@@ -64,3 +66,5 @@ Create standalone ingress service for GitHub webhook → Pasloe event forwarding
 
 | 2026-04-20 14:59 | Task started | Runtime V2 lane-runner execution |
 | 2026-04-20 15:02 | Review R001 | plan Step 1: APPROVE |
+| 2026-04-20 15:06 | Review R001 | code Step 1: APPROVE |
+| 2026-04-20 15:08 | Review R001 | plan Step 2: APPROVE |
