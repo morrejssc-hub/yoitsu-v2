@@ -138,7 +138,7 @@ def test_ingress_pr_event_emits_update_and_completes_task() -> None:
     ]
 
 
-def test_ingress_ci_failure_queues_resolver_job() -> None:
+def test_ingress_ci_failure_emits_update_only() -> None:
     orch = Orchestrator(_settings(), _FakeSupervisor())
     orch.state.tasks["task-1"] = TaskState(
         task_id="task-1",
@@ -178,14 +178,6 @@ def test_ingress_ci_failure_queues_resolver_job() -> None:
         },
     ])
 
-    resolver_jobs = [job for job in orch.state.jobs.values() if job.role == "resolver"]
-    assert len(resolver_jobs) == 1
-    resolver = resolver_jobs[0]
-    assert resolver.task_id == "task-1"
-    assert resolver.workspace_repo == "git@example.com/workspace.git"
-    assert "pr_url=https://github.com/acme/yoitsu/pull/42" in resolver.goal
-    assert "existing_branch=job/job-1" in resolver.goal
-    assert "failure_excerpt=pytest failed" in resolver.goal
     assert orch.drain_emissions() == [
         (
             EventTypes.ORCHESTRATOR_PR_UPDATED,
@@ -197,16 +189,8 @@ def test_ingress_ci_failure_queues_resolver_job() -> None:
                 "failure_excerpt": "pytest failed",
             },
         ),
-        (
-            "supervisor.job.queued",
-            {
-                "job_id": resolver.job_id,
-                "task_id": "task-1",
-                "role": "resolver",
-                "queued_at": resolver._queued_at,
-            },
-        ),
     ]
+    assert [job for job in orch.state.jobs.values() if job.role == "resolver"] == []
 
 
 def test_ingress_pr_merged_marks_task_completed_without_spawning_resolver() -> None:
@@ -251,6 +235,60 @@ def test_ingress_pr_merged_marks_task_completed_without_spawning_resolver() -> N
 
     assert orch.state.tasks["task-1"].status == "completed"
     assert [job for job in orch.state.jobs.values() if job.role == "resolver"] == []
+
+
+def test_ingress_api_pr_url_matches_html_index() -> None:
+    orch = Orchestrator(_settings(), _FakeSupervisor())
+    orch.state.tasks["task-1"] = TaskState(
+        task_id="task-1",
+        goal="Ship change",
+        bundle_url="git@example.com/bundle.git",
+        status="active",
+    )
+    add_job_to_state(
+        orch.state,
+        job_id="job-1",
+        task_id="task-1",
+        role="worker",
+        bundle_url="git@example.com/bundle.git",
+        workspace_repo="git@example.com/workspace.git",
+        goal="Ship change",
+    )
+
+    orch.process_events([
+        {
+            "id": "evt-cap",
+            "type": "coordinator.capability.completed",
+            "data": {
+                "job_id": "job-1",
+                "task_id": "task-1",
+                "name": "git.pr_opened",
+                "pr_url": "https://github.com/acme/yoitsu/pull/42",
+            },
+        },
+        {
+            "id": "evt-webhook",
+            "type": EventTypes.INGRESS_GITHUB_RECEIVED,
+            "data": {
+                "kind": "ci_failed",
+                "pr_url": "https://api.github.com/repos/acme/yoitsu/pulls/42",
+                "failure_excerpt": "pytest failed",
+            },
+        },
+    ])
+
+    assert orch.drain_emissions() == [
+        (
+            EventTypes.ORCHESTRATOR_PR_UPDATED,
+            {
+                "job_id": "job-1",
+                "pr_url": "https://github.com/acme/yoitsu/pull/42",
+                "kind": "ci_failed",
+                "head_sha": "",
+                "failure_excerpt": "pytest failed",
+            },
+        )
+    ]
 
 
 def test_deserialize_rebuilds_pr_index_for_live_ingress_events() -> None:

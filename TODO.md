@@ -84,18 +84,46 @@ start/pause/resume/stop
 
 ---
 
-## ~~5. Task 级事实验证层~~（概念合并，2026-04-20）
+## 5. PR resolver 自动修复（Phase 4）
+
+**动机**
+
+- 当 GitHub webhook 报告 `ci_failed` 或真实可确认的 merge conflict 时，自动派生修复 job，减少人工重跑与人工 cherry-pick。
+- 把 branch + PR 流程的最后一段闭环补齐，让 GitHub 成为 merge gate，yoitsu 只负责异步修复。
+
+**暂缓原因**
+
+当前 Trenni 的 task terminal model 把 entry/exit job 完成视为 task 完成；在这个模型里，PR 失败信号到达时再往同一 task 里注入 resolver job，会与“completed task 不再调度新 job”的约束正面冲突。
+
+另外，原设计里打算通过 `pull_request.synchronize + mergeable=false` 推断 `pr_conflict`，但 GitHub 对 `mergeable` 的可靠语义是在 `GET /pulls/{number}` 响应里，而不是 webhook 契约本身。继续把 Phase 4 硬接进当前状态机，只会把编排层做得比问题本身更复杂。
+
+**重新考虑触发**
+
+任意一项：
+
+- Trenni 引入明确的“PR 后处理 / repair”任务模型，允许 PR 信号落到独立 task，而不是重开已完成 task；
+- 或 webhook 冲突信号改为可验证来源（例如显式补 `GET /pulls/{number}` 查询，或改由别的稳定事件源驱动）；
+- 或真实运行中人工处理 PR 失败已成为持续性瓶颈，值得为此重做状态机边界。
+
+**当前如何不被绊倒**
+
+- Phase 3 只保留 ingress → `ingress.github.received` → `orchestrator.pr.updated` 的信号路径，不在 Trenni 内自动 spawn resolver job。
+- CI 失败 / merge conflict 先走人工处理或重跑；若 Phase 3 也要推迟，短期 fallback 仍是给 git capability 加受限的 rebase-retry loop，而不是把 repair 逻辑塞进现有 task 生命周期。
+
+---
+
+## ~~6. Task 级事实验证层~~（概念合并，2026-04-20）
 
 evaluator 已作为 exit role 概念内建于 Trenni 调度层（`default_exit_role`），不需要额外实现。
 
 ---
 
-## ~~6. Coordinator `_stage_finalize` 重复 push~~（已解决，2026-04-20）
+## ~~7. Coordinator `_stage_finalize` 重复 push~~（已解决，2026-04-20）
 
 bundle 是 coordinator 的只读加载物，不再在 finalize 阶段 push。workspace 的 clone/push 统一下放到 capability（`factorio-bundle/capabilities/git.py`）。同时把 `target_path/target_repo` 概念重命名为 `workspace_path/workspace_repo`，消除"target"带来的歧义。
 
 ---
 
-## ~~7. Git capability 并发 push 冲突~~（Phase 1 已完成，2026-04-20）
+## ~~8. Git capability 并发 push 冲突~~（Phase 1 已完成，2026-04-20）
 
 git capability 现已切换到每个 job 使用独立 `job/<job_id>` 工作分支，并在 finalize 阶段通过 GitHub API 创建 PR；Coordinator 会把 PR URL 纳入 `published_refs`，避免多个 worker 并发直接 push `main` 时互相冲突。

@@ -172,7 +172,7 @@ def _build_agent_launch(cfg: CoordinatorConfig) -> tuple[list[str], list[str]]:
         cfg.job_id,
         "--task-id",
         cfg.task_id,
-        "--target",
+        "--workspace",
         target_mount,
         "--comms-socket",
         comms_socket,

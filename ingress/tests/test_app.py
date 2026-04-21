@@ -85,6 +85,94 @@ def test_webhook_forwards_event_with_valid_hmac(monkeypatch) -> None:
     ]
 
 
+def test_check_suite_webhook_normalizes_api_pr_url(monkeypatch) -> None:
+    secret = "topsecret"
+    body = json.dumps(
+        {
+            "action": "completed",
+            "check_suite": {
+                "conclusion": "failure",
+                "head_sha": "deadbeef",
+                "pull_requests": [
+                    {
+                        "url": "https://api.github.com/repos/acme/repo/pulls/42",
+                    }
+                ],
+            },
+        }
+    ).encode()
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("PASLOE_URL", "http://pasloe.test")
+    monkeypatch.setattr("ingress.app.httpx.AsyncClient", _FakeAsyncClient)
+    _FakeAsyncClient.calls.clear()
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/github/webhook",
+            content=body,
+            headers={
+                "content-type": "application/json",
+                "x-github-event": "check_suite",
+                "x-github-delivery": "delivery-3",
+                "x-hub-signature-256": _signature(secret, body),
+            },
+        )
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "forwarded"}
+    assert _FakeAsyncClient.calls == [
+        (
+            "http://pasloe.test",
+            "/events",
+            {
+                "source_id": "ingress.github-webhook",
+                "type": "ingress.github.received",
+                "data": {
+                    "kind": "ci_failed",
+                    "pr_url": "https://github.com/acme/repo/pull/42",
+                    "head_sha": "deadbeef",
+                    "failure_excerpt": "failure",
+                    "github_event": "check_suite",
+                    "delivery_id": "delivery-3",
+                },
+            },
+        )
+    ]
+
+
+def test_pull_request_synchronize_without_reliable_conflict_signal_is_ignored(monkeypatch) -> None:
+    secret = "topsecret"
+    body = json.dumps(
+        {
+            "action": "synchronize",
+            "pull_request": {
+                "html_url": "https://github.com/acme/repo/pull/42",
+                "head": {"sha": "abc123"},
+            },
+        }
+    ).encode()
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("PASLOE_URL", "http://pasloe.test")
+    monkeypatch.setattr("ingress.app.httpx.AsyncClient", _FakeAsyncClient)
+    _FakeAsyncClient.calls.clear()
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/github/webhook",
+            content=body,
+            headers={
+                "content-type": "application/json",
+                "x-github-event": "pull_request",
+                "x-github-delivery": "delivery-4",
+                "x-hub-signature-256": _signature(secret, body),
+            },
+        )
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "ignored"}
+    assert _FakeAsyncClient.calls == []
+
+
 def test_webhook_rejects_invalid_hmac(monkeypatch) -> None:
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "topsecret")
     monkeypatch.setenv("PASLOE_URL", "http://pasloe.test")

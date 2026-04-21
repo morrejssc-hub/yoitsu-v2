@@ -8,6 +8,7 @@ the pending emissions queue after each operation.
 from __future__ import annotations
 
 import dataclasses
+import re
 import time
 import uuid
 
@@ -26,6 +27,11 @@ from trenni.state import (
     add_job_to_state,
     apply,
     synthesize_job_terminal,
+)
+
+_GITHUB_PR_URL_PATTERNS = (
+    re.compile(r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/(?P<number>\d+)(?:/.*)?$"),
+    re.compile(r"^https://api\.github\.com/repos/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pulls/(?P<number>\d+)(?:/.*)?$"),
 )
 
 
@@ -504,9 +510,9 @@ class Orchestrator:
 
     def _rebuild_pr_url_index(self) -> None:
         self._pr_url_index = {
-            job.pr_url: job.job_id
+            self._normalize_pr_url(job.pr_url): job.job_id
             for job in self.state.jobs.values()
-            if job.pr_url
+            if self._normalize_pr_url(job.pr_url)
         }
 
     def _remember_pr_url(self, event: dict) -> None:
@@ -515,12 +521,25 @@ class Orchestrator:
             return
         job_id = str(data.get("job_id") or "")
         job = self.state.jobs.get(job_id)
-        if job and job.pr_url:
-            self._pr_url_index[job.pr_url] = job_id
+        if job:
+            pr_url = self._normalize_pr_url(job.pr_url)
+            if pr_url:
+                self._pr_url_index[pr_url] = job_id
+
+    def _normalize_pr_url(self, pr_url: str) -> str:
+        pr_url = pr_url.strip()
+        for pattern in _GITHUB_PR_URL_PATTERNS:
+            match = pattern.match(pr_url)
+            if match:
+                return (
+                    f"https://github.com/{match.group('owner')}/"
+                    f"{match.group('repo')}/pull/{match.group('number')}"
+                )
+        return pr_url
 
     def _handle_pr_event(self, event: dict, *, replay: bool) -> None:
         data, _ = self._event_payload(event)
-        pr_url = str(data.get("pr_url") or "")
+        pr_url = self._normalize_pr_url(str(data.get("pr_url") or ""))
         if not pr_url:
             if not replay:
                 logger.info("Ignoring PR webhook without pr_url")
@@ -554,58 +573,7 @@ class Orchestrator:
             failure_excerpt=data.get("failure_excerpt"),
         )))
 
-        if kind in {"ci_failed", "pr_conflict"}:
-            self._spawn_resolver_job(job, pr_url=pr_url, kind=kind, failure_excerpt=data.get("failure_excerpt"))
-
         logger.info("Processed PR webhook", job_id=job_id, pr_url=pr_url, kind=kind)
-
-    def _spawn_resolver_job(
-        self,
-        job: JobState,
-        *,
-        pr_url: str,
-        kind: str,
-        failure_excerpt: object | None,
-    ) -> None:
-        resolver_job_id = self._stable_id(
-            "job",
-            "resolver",
-            job.task_id,
-            job.job_id,
-            kind,
-            str(failure_excerpt or ""),
-        )
-        if resolver_job_id in self.state.jobs:
-            return
-
-        goal_lines = [
-            f"Resolve PR issue for {pr_url}",
-            f"kind={kind}",
-            f"pr_url={pr_url}",
-            "base_branch=main",
-            f"original_job_id={job.job_id}",
-            f"existing_branch=job/{job.job_id}",
-        ]
-        if failure_excerpt:
-            goal_lines.append(f"failure_excerpt={failure_excerpt}")
-        goal = "\n".join(goal_lines)
-
-        add_job_to_state(
-            self.state,
-            job_id=resolver_job_id,
-            task_id=job.task_id,
-            role="resolver",
-            bundle_url=job.bundle_url,
-            workspace_repo=job.workspace_repo,
-            goal=goal,
-        )
-        self._emit("supervisor.job.queued", {
-            "job_id": resolver_job_id,
-            "task_id": job.task_id,
-            "role": "resolver",
-            "queued_at": self.state.jobs[resolver_job_id]._queued_at,
-        })
-        self.state.jobs[resolver_job_id]._seen_events.add("supervisor.job.queued")
 
     def _handle_trigger(self, event: dict) -> None:
         """Create Task + root Job for a trigger event (idempotent)."""
