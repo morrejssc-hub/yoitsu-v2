@@ -65,15 +65,54 @@ async def stream(request: Request):
 
 
 @app.get("/api/tasks")
-async def api_tasks(since: str | None = None, limit: int = 200):
+async def api_tasks(
+    task_id: str | None = None,
+    state: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 200,
+):
     assert _proxy is not None
-    return await _proxy.get("/tasks", {"since": since, "limit": limit})
+    return await _proxy.get("/tasks", {
+        "task_id": task_id,
+        "state": state,
+        "since": since,
+        "until": until,
+        "limit": limit,
+    })
 
 
 @app.get("/api/jobs")
-async def api_jobs(task_id: str | None = None, since: str | None = None, limit: int = 100):
+async def api_jobs(
+    job_id: str | None = None,
+    task_id: str | None = None,
+    role: str | None = None,
+    layer: str | None = None,
+    state: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 100,
+):
     assert _proxy is not None
-    return await _proxy.get("/jobs", {"task_id": task_id, "since": since, "limit": limit})
+    return await _proxy.get("/jobs", {
+        "job_id": job_id,
+        "task_id": task_id,
+        "role": role,
+        "layer": layer,
+        "state": state,
+        "since": since,
+        "until": until,
+        "limit": limit,
+    })
+
+
+@app.get("/api/jobs/stats")
+async def api_job_stats(since: str | None = None, role: str | None = None):
+    assert _proxy is not None
+    return await _proxy.get("/jobs/stats", {
+        "since": since,
+        "role": role,
+    })
 
 
 @app.get("/api/jobs/{job_id}/terminal")
@@ -84,18 +123,38 @@ async def api_job_terminal(job_id: str):
 
 @app.get("/api/events")
 async def api_events(
+    type: str | None = None,
     job_id: str | None = None,
     type_prefix: str | None = None,
     since: str | None = None,
     cursor: str | None = None,
     limit: int = 500,
+    reverse: bool = False,
 ):
     assert _proxy is not None
     return await _proxy.get("/events", {
+        "type": type,
         "job_id": job_id,
         "type_prefix": type_prefix,
         "since": since,
         "cursor": cursor,
+        "limit": limit,
+        "reverse": reverse,
+    })
+
+
+@app.get("/api/observations")
+async def api_observations(
+    job_id: str | None = None,
+    analyzer_name: str | None = None,
+    state: str | None = None,
+    limit: int = 100,
+):
+    assert _proxy is not None
+    return await _proxy.get("/observations", {
+        "job_id": job_id,
+        "analyzer_name": analyzer_name,
+        "state": state,
         "limit": limit,
     })
 
