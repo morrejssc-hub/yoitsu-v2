@@ -20,8 +20,10 @@ echo ">>> Building pasloe..."
 podman build -f pasloe/Dockerfile -t localhost/yoitsu-v2-pasloe:${IMAGE_TAG} .
 
 # Trenni - scheduler + container API
-echo ">>> Building trenni..."
-podman build -f trenni/Dockerfile -t localhost/yoitsu-v2-trenni:${IMAGE_TAG} .
+# DEPRECATED: Trenni now runs natively on the host to avoid Podman-in-Podman issues.
+# See docs/trenni-host-deploy.md for host installation instructions.
+# echo ">>> Building trenni..."
+# podman build -f trenni/Dockerfile -t localhost/yoitsu-v2-trenni:${IMAGE_TAG} .
 
 # Coordinator - Agent pod lifecycle manager
 echo ">>> Building coordinator..."
@@ -38,7 +40,7 @@ podman images | grep yoitsu-v2
 
 if [ -n "$PUSH" ]; then
     echo "=== Pushing images ==="
-    for img in pasloe trenni coordinator runner; do
+    for img in pasloe coordinator runner; do
         podman push localhost/yoitsu-v2-${img}:${IMAGE_TAG} ${PUSH}/yoitsu-v2-${img}:${IMAGE_TAG}
     done
 fi

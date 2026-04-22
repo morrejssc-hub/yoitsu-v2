@@ -1,0 +1,44 @@
+[Unit]
+Description=Yoitsu v2 Trenni (Scheduler + Container API)
+Documentation=https://github.com/morrejssc-hub/yoitsu-v2/blob/main/docs/trenni-host-deploy.md
+After=network-online.target yoitsu-v2-pasloe.service
+Wants=network-online.target
+Requires=yoitsu-v2-pasloe.service
+
+[Service]
+Type=simple
+# Run as the user who owns the Podman engine (typically your login user with
+# a rootless Podman socket active via `systemctl --user enable podman.socket`).
+# Uncomment and set if running as a specific non-login user:
+# User=yoitsu
+# Group=yoitsu
+
+# --- Environment ---
+EnvironmentFile=%h/.config/yoitsu-v2/trenni.env
+
+# --- Working directory (used by pydantic-settings for .env fallback) ---
+WorkingDirectory=%h/.config/yoitsu-v2
+
+# --- Exec ---
+# The `trenni` console script is installed into the venv by `uv pip install`.
+# Adjust the path if you install into a non-default location.
+ExecStart=%h/.local/share/yoitsu-v2/venv/bin/trenni
+
+# --- Restart policy ---
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+# --- Logging ---
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=yoitsu-trenni
+
+# --- Hardening (optional but recommended for production) ---
+# PrivateTmp=yes
+# NoNewPrivileges=yes
+# ProtectSystem=strict
+# ReadWritePaths=%h/.local/share/containers %t/podman
+
+[Install]
+WantedBy=default.target
