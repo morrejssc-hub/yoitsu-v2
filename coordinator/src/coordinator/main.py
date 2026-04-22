@@ -18,7 +18,7 @@ import queue
 import socket
 import sys
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +36,6 @@ from yoitsu_contracts.bundle import load_bundle_yaml
 from coordinator.capability import (
     CapabilityContext,
     CapabilityError,
-    CapabilityResult,
     EventSpec,
     load_capabilities,
     run_capability_finalize,

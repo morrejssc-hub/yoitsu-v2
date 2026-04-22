@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class TrenniSettings(BaseSettings):
     pasloe_url: str
-    podman_socket: str = "/run/user/1000/podman/podman.sock"
+    podman_socket: str = "/run/podman/podman.sock"
     coordinator_image: str = "localhost/yoitsu-v2-coordinator:dev"
     agent_image: str = "localhost/yoitsu-v2-runner:dev"
     api_port: int = 9090

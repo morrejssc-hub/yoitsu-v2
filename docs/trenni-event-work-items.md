@@ -1,5 +1,7 @@
 # Trenni 事件化改造工作项
 
+> 术语说明：本文中保留的旧称呼 `TaskManager` / `JobManager`，在当前代码里分别对应 `Orchestrator` / `Supervisor`。若与实现命名不一致，以代码为准。
+
 **状态**: Draft
 **日期**: 2026-04-18
 

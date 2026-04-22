@@ -85,6 +85,27 @@ class ControlPlane:
         self._tm.emit_pending_task_creations()
         self._drain()
 
+    def _rebuild_with_retry(self, *, max_attempts: int = 30, backoff: float = 2.0) -> None:
+        """Wrap ``rebuild_state`` with retry on Pasloe connection failures.
+
+        During cold startup Pasloe may not be ready yet. Rather than crashing
+        the entire control-plane thread, retry with exponential backoff.
+        """
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                self.rebuild_state()
+                return
+            except Exception as exc:
+                if attempt >= max_attempts:
+                    logger.error(f"rebuild_state failed after {max_attempts} attempts, giving up")
+                    raise
+                logger.warning(
+                    f"rebuild_state attempt {attempt}/{max_attempts} failed: {exc}"
+                )
+                time.sleep(backoff)
+
     def _load_checkpoint(self) -> str | None:
         """Try to restore state from the latest checkpoint event. Returns cursor or None."""
         try:
@@ -166,7 +187,7 @@ class ControlPlane:
 
     def run(self) -> None:
         """Main event loop. Blocks forever."""
-        self.rebuild_state()
+        self._rebuild_with_retry()
         self._pasloe.register_source(metadata={"component": "trenni"})
         logger.info("Trenni ControlPlane running")
 

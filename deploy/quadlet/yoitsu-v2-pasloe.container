@@ -11,16 +11,8 @@ Pod=yoitsu-v2.pod
 StartWithPod=true
 
 EnvironmentFile=%h/.config/containers/systemd/yoitsu-v2/pasloe.env
-
-HealthCmd=curl -sf http://127.0.0.1:8080/health
-HealthStartupCmd=curl -sf http://127.0.0.1:8080/health
-HealthInterval=30s
-HealthTimeout=5s
-HealthRetries=3
-HealthStartupInterval=5s
-HealthStartupRetries=30
-Notify=healthy
 LogDriver=journald
+Notify=conmon
 
 [Service]
 Restart=always

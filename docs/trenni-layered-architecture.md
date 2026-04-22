@@ -1,5 +1,7 @@
 # Trenni 分层架构草案
 
+> 术语说明：本文使用的是旧设计命名。当前代码里 `TaskManager` / `JobManager` 已分别落为 `Orchestrator` / `Supervisor`；阅读本文时请按该映射理解。
+
 **状态**: Draft v2
 **日期**: 2026-04-18
 

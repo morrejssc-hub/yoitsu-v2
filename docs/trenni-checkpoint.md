@@ -1,5 +1,7 @@
 # Trenni Checkpoint 机制
 
+> 术语说明：本文中保留的旧称呼 `TaskManager` / `JobManager`，在当前代码里分别对应 `Orchestrator` / `Supervisor`。若与实现命名不一致，以代码为准。
+
 **状态**: Draft v2（已实施）
 **日期**: 2026-04-19
 **关联**: `docs/flat-task-model.md` §4（watchdog 在此实现）；redesign.md 附录 B.1（snapshot）

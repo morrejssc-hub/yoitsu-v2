@@ -22,11 +22,8 @@ from trenni.state import (
     JobState,
     TaskState,
     TrenniState,
-    _ANALYZER_DIAGNOSTICS,
-    _check_task_exit_role,
     add_job_to_state,
     apply,
-    synthesize_job_terminal,
 )
 
 _GITHUB_PR_URL_PATTERNS = (
@@ -1070,7 +1067,6 @@ class Orchestrator:
         )
 
     def _launch_job(self, job: JobState) -> None:
-        import time as _time
 
         # For root jobs (trigger-created) that were added without a queued event,
         # emit one now before dequeuing.

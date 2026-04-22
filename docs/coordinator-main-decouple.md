@@ -1,5 +1,7 @@
 # Coordinator `main.py` 解耦与拆分方案
 
+> 术语说明：本文中保留的旧称呼 `JobManager`，在当前代码里对应 `Supervisor`。若与实现命名不一致，以代码为准。
+
 **状态**: Draft v1（供 reviewer 判断后拆任务）
 **日期**: 2026-04-18
 **范围**: `coordinator/src/coordinator/main.py`、`capability.py`、`socket_server.py`、Trenni 侧 pod env 注入

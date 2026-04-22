@@ -7,7 +7,6 @@ no side effects, callable during both live processing and full replay.
 
 from __future__ import annotations
 
-import copy
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
