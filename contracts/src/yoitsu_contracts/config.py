@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class LLMConfig(BaseModel):
-    model: str = "gpt-4o-mini"
+    model: str = "qwen-plus"
     api_base: str = ""               # OpenAI-compatible base URL override
     api_key_env: str = "OPENAI_API_KEY"
     temperature: float = 0.0

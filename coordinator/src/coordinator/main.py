@@ -59,6 +59,8 @@ class CoordinatorConfig(BaseSettings):
     role: str = "worker"
     goal: str = ""
     pasloe_url: str = ""
+    llm_model: str = Field(default="qwen-plus", validation_alias=AliasChoices("RUNNER_LLM_MODEL", "llm_model"))
+    llm_base: str = Field(default="", validation_alias=AliasChoices("OPENAI_BASE_URL", "llm_base"))
 
     # POD_* env vars injected by Trenni - validated at startup for fail-fast
     # Default to empty string so pydantic construction succeeds; validated in main()
@@ -656,8 +658,12 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
         "GOAL": cfg.goal,
         "PASLOE_URL": cfg.pasloe_url,
     }
-    # Pass through API key and model config if set
-    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "RUNNER_LLM_MODEL"):
+    # Pass through API key and model config
+    env["RUNNER_LLM_MODEL"] = cfg.llm_model
+    if cfg.llm_base:
+        env["OPENAI_BASE_URL"] = cfg.llm_base
+
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GIT_TOKEN"):
         val = os.environ.get(key)
         if val:
             env[key] = val

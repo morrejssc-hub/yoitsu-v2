@@ -109,7 +109,7 @@ echo ">>> Initial bundle HEAD: $INITIAL_SHA"
 # --- Step 1: accumulate observations via worker jobs -----------------------
 echo ""
 echo "=== Step 1: Running $WORKER_COUNT worker jobs to accumulate observations ==="
-GOAL="统计工厂各类型实体（插入机、传送带、采矿机）的数量，计算当前研究进度百分比，并将结果汇总输出"
+GOAL="请完成以下三个任务以持续测试系统：1. 使用 scripts/query_game_state.lua 获取当前游戏状态的详尽概览（实体总数、资源矿点分布等）；2. 根据上一步观察到的结果，尝试编写并执行一段简短的 Lua 代码在玩家附近放置一个木箱（wooden-chest）并确认；3. 将你的完整步骤、遇到的问题以及观察结果总结记录在中英文双语的 SUMMARY.md 文件中。"
 
 for i in $(seq 1 "$WORKER_COUNT"); do
     TASK_ID="evolve-worker-$i-$(date +%s)"

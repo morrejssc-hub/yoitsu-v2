@@ -29,12 +29,16 @@ class Supervisor:
         runtime: ContainerRuntime,
         coordinator_image: str,
         agent_image: str,
+        default_llm_model: str = "qwen-plus",
+        default_llm_base: str = "",
     ) -> None:
         self._pasloe_url = pasloe_url
         self._trenni_url = trenni_url
         self._runtime = runtime
         self._coordinator_image = coordinator_image
         self._agent_image = agent_image
+        self._default_llm_model = default_llm_model
+        self._default_llm_base = default_llm_base
         # Per-pod bearer tokens. Coordinator receives its token via POD_TOKEN
         # env; container_api uses resolve_pod_by_token() for inbound auth.
         # In-memory only — Trenni crash means all pods die anyway.
@@ -226,8 +230,12 @@ class Supervisor:
             "POD_TARGET_VOL": f"{resolved_pod_id}-target-vol",
             "POD_COMMS_VOL": f"{resolved_pod_id}-comms-vol",
             "AGENT_IMAGE": self._agent_image,
+            "RUNNER_LLM_MODEL": self._default_llm_model,
         }
-        for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "GIT_TOKEN", "RUNNER_LLM_MODEL"):
+        if self._default_llm_base:
+            env["OPENAI_BASE_URL"] = self._default_llm_base
+
+        for key in ("OPENAI_API_KEY", "GIT_TOKEN"):
             val = os.environ.get(key)
             if val:
                 env[key] = val

@@ -14,7 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class RunnerSettings(BaseSettings):
     # LLM
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "qwen-plus"
     llm_api_base: str = ""          # also checked: OPENAI_BASE_URL (OpenAI SDK standard)
     llm_api_key_env: str = "OPENAI_API_KEY"
     llm_max_iterations: int = 30

@@ -7,9 +7,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class TrenniSettings(BaseSettings):
     pasloe_url: str
-    podman_socket: str = "/run/podman/podman.sock"
+    podman_socket: str = ""
     coordinator_image: str = "localhost/yoitsu-v2-coordinator:dev"
     agent_image: str = "localhost/yoitsu-v2-runner:dev"
+    runner_llm_model: str = "qwen-plus"
+    runner_llm_base: str = ""
     api_port: int = 9090
     api_host: str = "0.0.0.0"
     poll_interval_seconds: float = 2.0

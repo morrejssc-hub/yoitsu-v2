@@ -37,6 +37,8 @@ def main() -> None:
         runtime=runtime,
         coordinator_image=settings.coordinator_image,
         agent_image=settings.agent_image,
+        default_llm_model=settings.runner_llm_model,
+        default_llm_base=settings.runner_llm_base,
     )
 
     orchestrator = Orchestrator(settings, supervisor)

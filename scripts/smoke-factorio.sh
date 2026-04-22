@@ -89,7 +89,7 @@ fi
 # Submit test job
 echo ">>> Submitting factorio-bundle test job..."
 TASK_ID="factorio-smoke-$(date +%s)"
-GOAL="使用 scripts/query_game_state.lua 获取游戏状态概览，包括实体总数、资源矿点分布和阵营研究进度"
+GOAL="请完成以下三个任务以持续测试系统：1. 使用 scripts/query_game_state.lua 获取当前游戏状态的详尽概览（实体总数、资源矿点分布等）；2. 根据上一步观察到的结果，尝试编写并执行一段简短的 Lua 代码在玩家附近放置一个木箱（wooden-chest）并确认；3. 将你的完整步骤、遇到的问题以及观察结果总结记录在中英文双语的 SUMMARY.md 文件中。"
 
 ./scripts/yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
