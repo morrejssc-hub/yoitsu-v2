@@ -43,7 +43,7 @@ wait_for_job() {
     local timeout="$2"
     local elapsed=0
     while [ "$elapsed" -lt "$timeout" ]; do
-        STATUS=$(uv run yoitsu status --task-id "$task_id" 2>/dev/null || echo "unknown")
+        STATUS=$(./scripts/yoitsu status --task-id "$task_id" 2>/dev/null || echo "unknown")
         if echo "$STATUS" | grep -qE "complete|failed"; then
             echo "  job $task_id finished after ${elapsed}s"
             return 0
@@ -114,7 +114,7 @@ GOAL="统计工厂各类型实体（插入机、传送带、采矿机）的数�
 for i in $(seq 1 "$WORKER_COUNT"); do
     TASK_ID="evolve-worker-$i-$(date +%s)"
     echo ">>> [$i/$WORKER_COUNT] submitting $TASK_ID"
-    uv run yoitsu submit \
+    ./scripts/yoitsu submit \
         --bundle-url "$BUNDLE_URL" \
         --workspace-repo "$WORKSPACE_REPO" \
         --goal "$GOAL" \
@@ -167,7 +167,7 @@ fi
 echo ""
 echo "=== Step 4: Submitting verify worker on evolved bundle ==="
 VERIFY_TASK="evolve-verify-$(date +%s)"
-uv run yoitsu submit \
+./scripts/yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
     --workspace-repo "$WORKSPACE_REPO" \
     --goal "使用 scripts 目录中的 Lua 脚本统计工厂实体数量并汇报研究进度" \
@@ -177,7 +177,7 @@ wait_for_job "$VERIFY_TASK" "$JOB_POLL_SECONDS" || true
 
 echo ""
 echo "=== Final status: $VERIFY_TASK ==="
-uv run yoitsu status --task-id "$VERIFY_TASK" || true
+./scripts/yoitsu status --task-id "$VERIFY_TASK" || true
 
 # --- Cleanup ---------------------------------------------------------------
 rm -rf "$CHECK_DIR"

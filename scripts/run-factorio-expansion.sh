@@ -39,7 +39,7 @@ for i in $(seq 0 $(( TASK_COUNT - 1 ))); do
     TASK_ID="${SESSION_ID}-task-$((i+1))"
 
     echo ">>> [$(( i+1 ))/$TASK_COUNT] Submitting: ${GOAL:0:60}…"
-    uv run yoitsu --pasloe-url "$PASLOE_URL" submit \
+    ./scripts/yoitsu --pasloe-url "$PASLOE_URL" submit \
         --bundle-url "$BUNDLE_URL" \
         --workspace-repo "$BUNDLE_URL" \
         --goal "$GOAL" \
@@ -61,6 +61,6 @@ for tid in "${TASK_IDS[@]}"; do
 done
 echo ""
 echo ">>> Tailing events (Ctrl-C to stop monitoring)…"
-uv run yoitsu --pasloe-url "$PASLOE_URL" tail \
+./scripts/yoitsu --pasloe-url "$PASLOE_URL" tail \
     --since now \
     --type-prefix "orchestrator.task"

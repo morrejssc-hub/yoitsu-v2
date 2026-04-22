@@ -91,7 +91,7 @@ echo ">>> Submitting factorio-bundle test job..."
 TASK_ID="factorio-smoke-$(date +%s)"
 GOAL="使用 scripts/query_game_state.lua 获取游戏状态概览，包括实体总数、资源矿点分布和阵营研究进度"
 
-uv run yoitsu submit \
+./scripts/yoitsu submit \
     --bundle-url "$BUNDLE_URL" \
     --workspace-repo "$WORKSPACE_REPO" \
     --goal "$GOAL" \
@@ -99,12 +99,12 @@ uv run yoitsu submit \
     --task-id "$TASK_ID"
 
 echo ">>> Job submitted: $TASK_ID"
-echo ">>> Monitor with: uv run yoitsu status --task-id $TASK_ID"
+echo ">>> Monitor with: ./scripts/yoitsu status --task-id $TASK_ID"
 
 # Wait for job completion
 echo ">>> Waiting for job completion..."
 for i in {1..120}; do
-    STATUS=$(uv run yoitsu status --task-id "$TASK_ID" 2>/dev/null || echo "status unknown")
+    STATUS=$(./scripts/yoitsu status --task-id "$TASK_ID" 2>/dev/null || echo "status unknown")
     if echo "$STATUS" | grep -qE "complete|failed"; then
         echo "Job finished after ${i} polls"
         break
@@ -115,7 +115,7 @@ done
 
 # Show final status
 echo "=== Final job status ==="
-uv run yoitsu status --task-id "$TASK_ID"
+./scripts/yoitsu status --task-id "$TASK_ID"
 
 # Cleanup
 if [ "$CLEANUP" = "1" ]; then
