@@ -1,13 +1,23 @@
+"""Supervisor environment-variable and token tests.
+
+Uses FakeRuntime instead of monkeypatching the old _run() helper,
+which no longer exists in the refactored Supervisor.
+"""
+
 from trenni.supervisor import Supervisor
 from trenni.state import JobState
+from fake_runtime import FakeRuntime
 
-import pytest
+
+def _make_runtime() -> FakeRuntime:
+    return FakeRuntime()
 
 
-def _make_manager() -> Supervisor:
+def _make_manager(runtime: FakeRuntime | None = None) -> Supervisor:
     return Supervisor(
         pasloe_url="http://pasloe:8080",
         trenni_url="http://trenni:9090",
+        runtime=runtime or _make_runtime(),
         coordinator_image="coordinator:dev",
         agent_image="runner:dev",
     )
@@ -33,14 +43,11 @@ def test_coordinator_env_uses_job_workspace_repo() -> None:
     assert env["WORKSPACE_REPO"] == "git@example.com/target.git"
 
 
-def test_coordinator_env_includes_pod_token_after_create_pod(monkeypatch) -> None:
+def test_coordinator_env_includes_pod_token_after_create_pod() -> None:
     """_create_pod must issue a token that _coordinator_env can pick up."""
-    manager = _make_manager()
+    rt = _make_runtime()
+    manager = _make_manager(rt)
     job = _make_job()
-
-    # Stub podman invocations so _create_pod doesn't shell out.
-    import trenni.supervisor as jm
-    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
 
     token = manager._create_pod("pod-xyz")
     assert token and len(token) >= 32
@@ -49,21 +56,21 @@ def test_coordinator_env_includes_pod_token_after_create_pod(monkeypatch) -> Non
     assert env["POD_TOKEN"] == token
     assert env["POD_ID"] == "pod-xyz"
 
+    # Verify the runtime saw the create_pod call
+    assert "pod-xyz" in rt.pods
 
-def test_resolve_pod_by_token_round_trip(monkeypatch) -> None:
+
+def test_resolve_pod_by_token_round_trip() -> None:
     manager = _make_manager()
-    import trenni.supervisor as jm
-    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
 
     token = manager._create_pod("pod-abc")
     assert manager.resolve_pod_by_token(token) == "pod-abc"
     assert manager.resolve_pod_by_token("not-a-real-token") is None
 
 
-def test_destroy_job_revokes_token(monkeypatch) -> None:
-    manager = _make_manager()
-    import trenni.supervisor as jm
-    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
+def test_destroy_job_revokes_token() -> None:
+    rt = _make_runtime()
+    manager = _make_manager(rt)
 
     token = manager._create_pod("pod-zap")
     assert manager.resolve_pod_by_token(token) == "pod-zap"
@@ -71,13 +78,15 @@ def test_destroy_job_revokes_token(monkeypatch) -> None:
     manager.destroy_job("pod-zap")
     assert manager.resolve_pod_by_token(token) is None
 
+    # Verify the runtime saw stop_pod + remove_pod
+    assert len(rt.method_calls("stop_pod")) == 1
+    assert len(rt.method_calls("remove_pod")) == 1
 
-def test_coordinator_env_includes_pod_trenni_url(monkeypatch) -> None:
+
+def test_coordinator_env_includes_pod_trenni_url() -> None:
     """_coordinator_env must inject POD_TRENNI_URL for coordinator fail-fast."""
     manager = _make_manager()
     job = _make_job()
-    import trenni.supervisor as jm
-    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
 
     manager._create_pod("pod-test")
     env = manager._coordinator_env(job, pod_id="pod-test")
@@ -85,12 +94,10 @@ def test_coordinator_env_includes_pod_trenni_url(monkeypatch) -> None:
     assert env.get("POD_TRENNI_URL") == "http://trenni:9090"
 
 
-def test_coordinator_env_includes_pod_volume_env_vars(monkeypatch) -> None:
+def test_coordinator_env_includes_pod_volume_env_vars() -> None:
     """_coordinator_env must inject POD_BUNDLE_VOL, POD_TARGET_VOL, POD_COMMS_VOL."""
     manager = _make_manager()
     job = _make_job()
-    import trenni.supervisor as jm
-    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
 
     manager._create_pod("pod-vols")
     env = manager._coordinator_env(job, pod_id="pod-vols")
@@ -100,12 +107,10 @@ def test_coordinator_env_includes_pod_volume_env_vars(monkeypatch) -> None:
     assert env.get("POD_COMMS_VOL") == "pod-vols-comms-vol"
 
 
-def test_coordinator_env_all_pod_vars_present(monkeypatch) -> None:
+def test_coordinator_env_all_pod_vars_present() -> None:
     """All 6 POD_* env vars required by coordinator must be injected."""
     manager = _make_manager()
     job = _make_job()
-    import trenni.supervisor as jm
-    monkeypatch.setattr(jm, "_run", lambda *a, **kw: None)
 
     manager._create_pod("pod-all")
     env = manager._coordinator_env(job, pod_id="pod-all")
@@ -122,3 +127,75 @@ def test_coordinator_env_all_pod_vars_present(monkeypatch) -> None:
     for var in required_pod_vars:
         assert var in env, f"Missing {var}"
         assert env[var], f"Empty value for {var}"
+
+
+def test_start_container_in_pod_delegates_to_runtime() -> None:
+    """start_container_in_pod should call runtime.run_container."""
+    rt = _make_runtime()
+    manager = _make_manager(rt)
+
+    manager._create_pod("pod-sc")
+    cid = manager.start_container_in_pod(
+        "pod-sc",
+        name="agent",
+        image="runner:dev",
+        env={"JOB_ID": "j1"},
+        volumes=["vol:/mount:rw"],
+        command=["--bundle", "/b"],
+    )
+
+    assert cid == "pod-sc-agent"
+    assert "pod-sc-agent" in rt.containers
+    rec = rt.containers["pod-sc-agent"]
+    assert rec.image == "runner:dev"
+    assert rec.env["JOB_ID"] == "j1"
+    assert rec.command == ["--bundle", "/b"]
+
+
+def test_get_container_status_delegates_to_runtime() -> None:
+    """get_container_status should return runtime inspect results."""
+    rt = _make_runtime()
+    manager = _make_manager(rt)
+
+    manager._create_pod("pod-st")
+    manager.start_container_in_pod(
+        "pod-st", name="agent", image="img", env={}, volumes=[]
+    )
+
+    status = manager.get_container_status("pod-st", "pod-st-agent")
+    assert status["state"] == "running"
+
+    rt.set_container_exited("pod-st-agent", exit_code=42)
+    status = manager.get_container_status("pod-st", "pod-st-agent")
+    assert status["state"] == "exited"
+    assert status["exit_code"] == 42
+
+
+def test_stop_container_delegates_to_runtime() -> None:
+    """stop_container should stop + remove via runtime."""
+    rt = _make_runtime()
+    manager = _make_manager(rt)
+
+    manager._create_pod("pod-rm")
+    manager.start_container_in_pod(
+        "pod-rm", name="sidecar", image="img", env={}, volumes=[]
+    )
+
+    result = manager.stop_container("pod-rm", "pod-rm-sidecar")
+    assert result is True
+    assert "pod-rm-sidecar" not in rt.containers
+
+
+def test_create_pod_creates_volumes() -> None:
+    """_create_pod should create 4 named volumes."""
+    rt = _make_runtime()
+    manager = _make_manager(rt)
+
+    manager._create_pod("pod-v")
+    expected = {
+        "pod-v-bundle-vol",
+        "pod-v-target-vol",
+        "pod-v-artifacts-vol",
+        "pod-v-comms-vol",
+    }
+    assert expected.issubset(rt.volumes)

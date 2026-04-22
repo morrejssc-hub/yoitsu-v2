@@ -1,35 +1,23 @@
 """Job lifecycle management: pod create + coordinator boot + watcher.
 
-Backend: Podman CLI via subprocess. Owns pod-scoped credentials and the
-mapping pod_id → coordinator container, so the Orchestrator only sees
-the high-level launch_job / destroy_job interface.
+Backend: pluggable ContainerRuntime (injected at construction). Owns
+pod-scoped credentials and the mapping pod_id → coordinator container,
+so the Orchestrator only sees the high-level launch_job / destroy_job
+interface.
 """
 
 from __future__ import annotations
 
 import os
 import secrets
-import subprocess
 import threading
 import time
-from pathlib import Path
 from typing import Callable
 
 from loguru import logger
 
+from trenni.runtime import ContainerRuntime
 from trenni.state import JobState
-
-
-def _run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
-    """Run a podman command. Logs and raises on failure."""
-    cmd = ["podman"] + args
-    logger.debug(f"$ {' '.join(cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if check and result.returncode != 0:
-        raise RuntimeError(
-            f"podman {args[0]} failed (rc={result.returncode}): {result.stderr.strip()}"
-        )
-    return result
 
 
 class Supervisor:
@@ -38,11 +26,13 @@ class Supervisor:
         *,
         pasloe_url: str,
         trenni_url: str,
+        runtime: ContainerRuntime,
         coordinator_image: str,
         agent_image: str,
     ) -> None:
         self._pasloe_url = pasloe_url
         self._trenni_url = trenni_url
+        self._runtime = runtime
         self._coordinator_image = coordinator_image
         self._agent_image = agent_image
         # Per-pod bearer tokens. Coordinator receives its token via POD_TOKEN
@@ -87,8 +77,8 @@ class Supervisor:
 
     def destroy_job(self, pod_id: str) -> None:
         """Tear down the pod and revoke its credentials."""
-        _run(["pod", "stop", pod_id, "--time", "10"], check=False)
-        _run(["pod", "rm", "-f", pod_id], check=False)
+        self._runtime.stop_pod(pod_id, timeout=10)
+        self._runtime.remove_pod(pod_id, force=True)
         self._coordinator_containers.pop(pod_id, None)
         self._revoke_pod_token(pod_id)
         logger.info(f"Destroyed pod: {pod_id}")
@@ -109,40 +99,24 @@ class Supervisor:
         ports: list[str] | None = None,
     ) -> str:
         """Start an arbitrary container in a pod."""
-        container_name = f"{pod_id}-{name}"
-        args = [
-            "run", "--detach",
-            "--pod", pod_id,
-            "--name", container_name,
-        ]
-        for k, v in env.items():
-            args += ["-e", f"{k}={v}"]
-        for v in volumes:
-            args += ["-v", v]
-        for p in (ports or []):
-            args += ["-p", p]
-        args.append(image)
-        if command:
-            args += command
-
-        _run(args)
+        container_name = self._runtime.run_container(
+            pod_id=pod_id,
+            name=name,
+            image=image,
+            env=env,
+            volumes=volumes,
+            command=command,
+            ports=ports,
+        )
         logger.info(f"Started container {name!r} in pod {pod_id}")
         return container_name
 
     def get_container_status(self, pod_id: str, container_id: str) -> dict:
         """Return {state, exit_code?} for a container."""
-        result = _run(
-            ["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container_id],
-            check=False,
-        )
-        if result.returncode != 0:
-            return {"state": "unknown"}
-        parts = result.stdout.strip().split()
-        state = parts[0] if parts else "unknown"
-        exit_code = int(parts[1]) if len(parts) > 1 else None
-        if state in ("running",):
+        state = self._runtime.inspect_container(container_id)
+        if state.status == "running":
             return {"state": "running"}
-        return {"state": "exited", "exit_code": exit_code}
+        return {"state": state.status, "exit_code": state.exit_code}
 
     def stop_container(self, pod_id: str, container_id: str) -> bool:
         """Stop and remove a container. Returns True iff rm succeeded.
@@ -151,9 +125,8 @@ class Supervisor:
         callers relying on this for audit emission must not treat it as
         a successful stop.
         """
-        _run(["stop", container_id], check=False)
-        rm = _run(["rm", "-f", container_id], check=False)
-        return rm.returncode == 0
+        self._runtime.stop_container(container_id)
+        return self._runtime.remove_container(container_id, force=True)
 
     # ------------------------------------------------------------------
     # Authn: container_api dependency calls this on inbound requests.
@@ -168,10 +141,10 @@ class Supervisor:
     # ------------------------------------------------------------------
 
     def _create_pod(self, pod_id: str) -> str:
-        """Create a named Podman pod with host network. Returns the pod token."""
-        _run(["pod", "create", "--name", pod_id, "--network", "host"])
+        """Create a named pod with host network. Returns the pod token."""
+        self._runtime.create_pod(pod_id, network="host")
         for vol in self._pod_volumes(pod_id):
-            _run(["volume", "create", vol], check=False)
+            self._runtime.create_volume(vol)
         token = self._issue_pod_token(pod_id)
         logger.info(f"Created pod: {pod_id}")
         return token
@@ -189,22 +162,16 @@ class Supervisor:
 
     def _start_coordinator(self, pod_id: str, job: JobState) -> str:
         """Start the Coordinator container inside pod. Returns container name."""
-        container_name = f"{pod_id}-coordinator"
         env = self._coordinator_env(job, pod_id=pod_id)
         mounts = self._coordinator_mounts(pod_id)
 
-        args = [
-            "run", "--detach",
-            "--pod", pod_id,
-            "--name", container_name,
-        ]
-        for k, v in env.items():
-            args += ["-e", f"{k}={v}"]
-        for m in mounts:
-            args += ["-v", m]
-        args.append(self._coordinator_image)
-
-        _run(args)
+        container_name = self._runtime.run_container(
+            pod_id=pod_id,
+            name="coordinator",
+            image=self._coordinator_image,
+            env=env,
+            volumes=mounts,
+        )
         logger.info(f"Started Coordinator in pod {pod_id}: {container_name}")
         return container_name
 
@@ -218,9 +185,9 @@ class Supervisor:
         """Background thread: poll Coordinator container until it exits."""
         def _watch() -> None:
             while True:
-                status = self.get_container_status(pod_id, coordinator_container)
-                if status.get("state") == "exited":
-                    exit_code = status.get("exit_code", -1) or 0
+                state = self._runtime.inspect_container(coordinator_container)
+                if state.status == "exited":
+                    exit_code = state.exit_code if state.exit_code is not None else 0
                     logger.info(
                         f"Pod {pod_id} Coordinator exited (code={exit_code})"
                     )
@@ -237,7 +204,6 @@ class Supervisor:
         *,
         pod_id: str | None = None,
     ) -> dict[str, str]:
-        import os
         resolved_pod_id = pod_id or job.pod_id or ""
         # POD_TOKEN is the auth credential the Coordinator presents back
         # to Trenni's container API. POD_ID is kept only for log/diagnostic

@@ -11,6 +11,7 @@ from loguru import logger
 from trenni.container_api import app, init as init_container_api
 from trenni.control_plane import ControlPlane
 from trenni.orchestrator import Orchestrator
+from trenni.runtime_podman_cli import PodmanCliRuntime
 from trenni.settings import TrenniSettings
 from trenni.supervisor import Supervisor
 
@@ -29,9 +30,11 @@ def main() -> None:
 
     settings = TrenniSettings()
 
+    runtime = PodmanCliRuntime(podman_socket=settings.podman_socket)
     supervisor = Supervisor(
         pasloe_url=settings.pasloe_url,
         trenni_url=_runtime_api_url(settings),
+        runtime=runtime,
         coordinator_image=settings.coordinator_image,
         agent_image=settings.agent_image,
     )
