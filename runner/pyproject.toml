@@ -16,7 +16,6 @@ dependencies = [
 
 [project.scripts]
 runner = "runner.cli:main"
-yoitsu = "runner.ctl:main"
 
 [tool.uv.sources]
 yoitsu-contracts = { workspace = true }

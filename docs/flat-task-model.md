@@ -1,5 +1,7 @@
 # Flat Task 模型
 
+> 术语说明：本文中保留的旧称呼 `TaskManager` / `JobManager`，在当前代码里分别对应 `Orchestrator` / `Supervisor`。若与实现命名不一致，以代码为准。
+
 **状态**: Draft v1
 **日期**: 2026-04-19
 **关联**: redesign.md §2.2 / §3.4.2 / §7.3；`docs/trenni-layered-architecture.md`

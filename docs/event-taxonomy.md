@@ -1,5 +1,7 @@
 # Yoitsu-v2 事件体系全局规划
 
+> 术语说明：本文部分段落保留了重命名前的称呼 `TaskManager` / `JobManager`。当前代码里它们分别对应 `Orchestrator` / `Supervisor`；若与实现命名不一致，以代码为准。
+
 **状态**: Draft v4
 **日期**: 2026-04-18
 **范围**: 所有组件的事件命名、payload 字段、contracts 变更、Pasloe domain 路由、代码与 source 对齐

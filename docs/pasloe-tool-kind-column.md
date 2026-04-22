@@ -1,5 +1,7 @@
 # Pasloe: detail_tools 增加 kind 列
 
+> 术语说明：本文中若提到旧称呼 `TaskManager` / `JobManager`，在当前代码里分别对应 `Orchestrator` / `Supervisor`。若与实现命名不一致，以代码为准。
+
 ## 背景
 
 Runner PR-2 在 `agent.tool.result` 事件的 `data` 字段里加入了 `kind` 字段（`ok` / `argument_error` / `runtime_error` / `timeout` / `unknown_tool`）。当前 `detail_tools` 表不存储该字段，查询工具失败率时无法区分"参数错"和"工具挂"，`/tools/stats` 只有成功率，没有失败归因分布。

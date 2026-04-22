@@ -17,7 +17,6 @@ from typing import Callable, Literal
 
 from loguru import logger
 
-from yoitsu_contracts.bundle import _INJECTED_PARAMS
 
 
 @dataclass
