@@ -113,3 +113,24 @@ def test_enable_pr_auto_merge_raises_on_graphql_errors(monkeypatch: pytest.Monke
 
     with pytest.raises(RuntimeError, match="GraphQL auto-merge failed|GitHub auto-merge failed"):
         git_ops.enable_pr_auto_merge("PR_kwDOAAABCD")
+
+
+def test_https_token_credentials_use_github_access_token_username(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_TOKEN", "secret-token")
+
+    credentials = git_ops._make_credentials("https://github.com/acme/widgets.git")
+
+    assert credentials is not None
+    assert credentials.credential_tuple == ("x-access-token", "secret-token")
+
+
+def test_cli_credentials_embed_github_access_token_username(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_TOKEN", "secret/token")
+
+    remote = git_ops._with_cli_credentials("https://github.com/acme/widgets.git")
+
+    assert remote == "https://x-access-token:secret%2Ftoken@github.com/acme/widgets.git"

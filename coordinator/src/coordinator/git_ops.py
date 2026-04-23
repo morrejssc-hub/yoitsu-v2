@@ -245,7 +245,7 @@ def _make_credentials(url: str) -> pygit2.Keypair | pygit2.UserPass | None:
     """Build credentials for the remote URL using environment variables."""
     token = os.environ.get("GIT_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and ("https://" in url or "http://" in url):
-        return pygit2.UserPass("x-token", token)
+        return pygit2.UserPass("x-access-token", token)
     ssh_key = os.environ.get("GIT_SSH_KEY_PATH")
     ssh_pub = os.environ.get("GIT_SSH_PUB_PATH", "")
     if ssh_key:
@@ -263,5 +263,5 @@ def _with_cli_credentials(remote_url: str) -> str:
     netloc = parts.netloc
     if "@" in netloc:
         netloc = netloc.split("@", 1)[1]
-    auth_netloc = f"x-token:{quote(token, safe='')}@{netloc}"
+    auth_netloc = f"x-access-token:{quote(token, safe='')}@{netloc}"
     return urlunsplit((parts.scheme, auth_netloc, parts.path, parts.query, parts.fragment))
