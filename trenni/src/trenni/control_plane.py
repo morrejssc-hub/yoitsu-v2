@@ -211,6 +211,9 @@ class ControlPlane:
     def _tick(self) -> None:
         # Poll new events from Pasloe, process them in Orchestrator
         events, _ = self._pasloe.poll_events(cursor=self._tm.state.cursor)
+        # Pre-load bundle envs for any new trigger bundle_urls so the very
+        # first task benefits from bundle defaults (avoids first-task lag).
+        self._preload_trigger_bundle_envs(events)
         self._tm.process_events(events)
         self._drain()
 
@@ -336,6 +339,26 @@ class ControlPlane:
             if task.bundle_url:
                 urls.add(task.bundle_url)
         return urls
+
+    def _preload_trigger_bundle_envs(self, events: list[dict]) -> None:
+        """Scan incoming trigger events for new bundle_urls and pre-load them.
+
+        Runs before process_events so Orchestrator sees bundle defaults on
+        the first trigger for a given bundle_url. Each clone blocks tick
+        up to 5s (see _load_single_bundle_env timeout).
+        """
+        seen: set[str] = set()
+        for e in events:
+            if e.get("type") != "trigger.manual.received":
+                continue
+            bundle_url = (e.get("data") or {}).get("bundle_url") or ""
+            if not bundle_url or bundle_url in seen:
+                continue
+            seen.add(bundle_url)
+            if bundle_url in self._tm._bundle_env_overrides:
+                continue
+            self._load_single_bundle_env(bundle_url)
+            self._tm.mark_bundle_env_loaded(bundle_url)
 
     def _load_pending_bundle_envs(self) -> None:
         """Drain Orchestrator's pending bundle_env set and load each via git."""

@@ -189,6 +189,7 @@ task_env_ref 中的 `*_ref` 遵循 `artifact-reference-model.md`：
 - 旧 task（事件流中没有 `task_env_ref`）在比较时显式忽略，不把 `null` 当 "空 env" 误判为相同。
 - `task_env_ref` 属于 task 级别；`spawn_job` 产生的子 job 沿用父 task 的值，不重新计算。
 - 不做 env 合法性校验（mods 可加载性 / save 可打开性）——这是 capability 的运行时问题。
+- bundle.yaml 默认值由 ControlPlane 在处理 trigger 前同步 shallow clone 拉取（5s 超时，失败降级为无默认）。clone 失败不阻塞事件处理，`task_env_ref` 仅含 trigger 传入字段。
 
 ### Tool Result
 

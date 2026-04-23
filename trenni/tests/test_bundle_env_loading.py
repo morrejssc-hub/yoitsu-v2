@@ -190,6 +190,42 @@ def test_load_bundle_env_no_task_environment_section():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_preload_trigger_bundle_envs_loads_new_urls():
+    """_preload_trigger_bundle_envs scans trigger events and pre-loads new bundles."""
+    cp = _make_cp_for_env_test()
+    calls: list[str] = []
+
+    def fake_load(url: str) -> None:
+        calls.append(url)
+        cp._tm.register_bundle_env(url, {"factorio_version": "1.1.110"})
+
+    cp._load_single_bundle_env = fake_load  # type: ignore[method-assign]
+
+    events = [
+        {"type": "trigger.manual.received", "data": {"bundle_url": "https://x/a"}},
+        {"type": "trigger.manual.received", "data": {"bundle_url": "https://x/a"}},  # dup
+        {"type": "trigger.manual.received", "data": {"bundle_url": "https://x/b"}},
+        {"type": "orchestrator.task.created", "data": {"bundle": "https://x/c"}},  # ignored
+    ]
+    cp._preload_trigger_bundle_envs(events)
+
+    assert calls == ["https://x/a", "https://x/b"]
+
+
+def test_preload_trigger_bundle_envs_skips_already_loaded():
+    """Bundles already in _bundle_env_overrides are not re-cloned."""
+    cp = _make_cp_for_env_test()
+    cp._tm.register_bundle_env("https://x/known", {"factorio_version": "1.0"})
+    calls: list[str] = []
+    cp._load_single_bundle_env = lambda url: calls.append(url)  # type: ignore[method-assign]
+
+    events = [
+        {"type": "trigger.manual.received", "data": {"bundle_url": "https://x/known"}},
+    ]
+    cp._preload_trigger_bundle_envs(events)
+    assert calls == []
+
+
 def test_load_bundle_env_success_registers_env():
     """A bundle.yaml with task_environment should be registered."""
     cp = _make_cp_for_env_test()
