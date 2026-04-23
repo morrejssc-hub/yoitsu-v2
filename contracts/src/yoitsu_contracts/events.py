@@ -15,9 +15,64 @@ Per event-taxonomy.md §5.1:
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, model_validator
+
+
+# ---------------------------------------------------------------------------
+# Artifact reference types (per artifact-reference-model.md)
+# ---------------------------------------------------------------------------
+
+class GitRef(BaseModel):
+    """Immutable reference to code / text / diffable content in a git repo."""
+    repo: str          # Git URL (HTTPS / SSH)
+    sha: str           # Full 40-char commit sha
+    path: Optional[str] = None   # Repo-relative path
+    ref_hint: Optional[str] = None  # Human-readable branch/tag (non-authoritative)
+
+    model_config = {"extra": "ignore"}
+
+
+class BlobRef(BaseModel):
+    """Immutable reference to binary / non-repo artifact."""
+    uri: str            # Stable URI (s3://, file://, https)
+    digest: str         # Content digest, e.g. "sha256:ab12..."
+    size: int           # Byte count
+    mime: Optional[str] = None
+    storage_version: Optional[str] = None
+
+    model_config = {"extra": "ignore"}
+
+
+# ---------------------------------------------------------------------------
+# Task environment fingerprint (per task-environment-fingerprint proposal)
+# ---------------------------------------------------------------------------
+
+class TaskEnvBudget(BaseModel):
+    """Resource budget for a Factorio task run."""
+    wall_seconds: Optional[int] = None
+    ticks: Optional[int] = None
+
+    model_config = {"extra": "ignore"}
+
+
+class TaskEnvRef(BaseModel):
+    """Environment fingerprint for a Factorio task.
+
+    Captures save file, mods, Factorio version, scenario, map seed,
+    acceptance test reference, and budget. All *_ref fields follow the
+    artifact reference model (blob_ref or git_ref).
+    """
+    save_ref: Optional[BlobRef] = None
+    mods_ref: Optional[BlobRef | GitRef] = None
+    factorio_version: Optional[str] = None
+    scenario: Optional[str] = None
+    map_seed: Optional[str] = None
+    acceptance_ref: Optional[GitRef] = None
+    budget: Optional[TaskEnvBudget] = None
+
+    model_config = {"extra": "ignore"}
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +234,7 @@ class TaskCreatedData(BaseModel):
     bundle: str = ""
     trigger: str = ""
     default_exit_role: str = "evaluator"
+    task_env_ref: Optional[dict[str, Any]] = None  # TaskEnvRef as raw dict
 
     model_config = {"extra": "allow"}
 

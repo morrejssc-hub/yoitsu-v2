@@ -76,7 +76,7 @@ source.type.step
 | `trenni.bundle.rejected` | bundle fail-fast 校验失败 |
 | `trenni.checkpoint.written` | checkpoint 快照写入事件流 |
 | `trenni.checkpoint.failed` | checkpoint 写入失败诊断 |
-| `orchestrator.task.created` | Task 创建 |
+| `orchestrator.task.created` | Task 创建。可选携带 `task_env_ref`（Factorio 任务环境指纹） |
 | `orchestrator.task.completed` | Task 成功终态 |
 | `orchestrator.task.failed` | Task 失败终态，当前主要保留给人工/管理路径 |
 | `orchestrator.task.pending` | exit role job 失败，Task 进入人工介入状态 |
@@ -161,6 +161,34 @@ Runner 当前只暴露 `spawn_job`。`agent.task.requested` / `spawn_task` 是�
 - exit job `failed` → `orchestrator.task.pending`
 
 `orchestrator.task.completed` / `pending` 都带 `exit_job_id`。
+
+### Task 环境指纹 `task_env_ref`
+
+`orchestrator.task.created.data.task_env_ref` 是可选字段，记录 Factorio 任务的运行环境基准。来源优先级：
+
+1. **trigger payload**：`trigger.manual.received.data.task_env` 显式传入，最高优先级。
+2. **bundle.yaml**：`task_environment:` 段作为默认值。
+
+task_env_ref 中的 `*_ref` 遵循 `artifact-reference-model.md`：
+
+```json
+{
+  "task_env_ref": {
+    "save_ref": { "uri": "s3://...", "digest": "sha256:...", "size": 8421376 },
+    "mods_ref": { "uri": "s3://...", "digest": "sha256:...", "size": 0 },
+    "factorio_version": "1.1.110",
+    "scenario": "freeplay",
+    "map_seed": "1234567890",
+    "acceptance_ref": { "repo": "https://...", "sha": "abc123...", "path": "tests/acceptance.lua" },
+    "budget": { "wall_seconds": 3600, "ticks": 216000 }
+  }
+}
+```
+
+注意：
+- 旧 task（事件流中没有 `task_env_ref`）在比较时显式忽略，不把 `null` 当 "空 env" 误判为相同。
+- `task_env_ref` 属于 task 级别；`spawn_job` 产生的子 job 沿用父 task 的值，不重新计算。
+- 不做 env 合法性校验（mods 可加载性 / save 可打开性）——这是 capability 的运行时问题。
 
 ### Tool Result
 

@@ -11,6 +11,7 @@ import dataclasses
 import re
 import time
 import uuid
+from typing import Any
 
 from loguru import logger
 
@@ -61,6 +62,10 @@ class Orchestrator:
         self._pending_job_specs: dict[str, dict] = {}
         # PR URL → owning job_id for ingress webhook routing.
         self._pr_url_index: dict[str, str] = {}
+        # bundle_url → pre-loaded task_environment dict from bundle.yaml.
+        # Populated externally (e.g. by ControlPlane or coordinator bundle loader)
+        # before triggers are processed.
+        self._bundle_env_overrides: dict[str, dict] = {}
 
     # ------------------------------------------------------------------
     # Emission interface — ControlPlane drains this after each call
@@ -260,6 +265,7 @@ class Orchestrator:
                 "bundle": task.bundle_url,
                 "trigger": "recovery",
                 "default_exit_role": task.default_exit_role,
+                **({"task_env_ref": task.task_env_ref} if task.task_env_ref else {}),
             })
             self._emitted_task_events.add(task_id)
             logger.info(f"Recovered missing task.created for task {task_id[:8]}")
@@ -585,6 +591,12 @@ class Orchestrator:
             or role
         )
 
+        # Synthesize task_env_ref: trigger.task_env (highest priority) wins over
+        # bundle-declared task_environment (loaded via _bundle_env_overrides).
+        trigger_env = data.get("task_env")
+        bundle_env = self._bundle_env_overrides.get(bundle_url)
+        task_env_ref = self._merge_task_env(bundle_env, trigger_env)
+
         if task_id not in self._emitted_task_events:
             # Ensure task exists (apply() creates it in normal flow;
             # direct calls / tests may skip apply)
@@ -592,15 +604,23 @@ class Orchestrator:
                 self.state.tasks[task_id] = TaskState(
                     task_id=task_id, goal=goal, bundle_url=bundle_url,
                     default_exit_role=default_exit_role,
+                    task_env_ref=task_env_ref if task_env_ref else None,
                 )
             task = self.state.tasks[task_id]
-            self._emit("orchestrator.task.created", {
+            # apply() creates task with task_env_ref=None; synthesize from
+            # bundle + trigger now so the emitted event and task state agree.
+            if task_env_ref and not task.task_env_ref:
+                task.task_env_ref = task_env_ref
+            emit_data: dict = {
                 "task_id": task_id,
                 "goal": goal,
                 "bundle": bundle_url,
                 "trigger": "manual",
                 "default_exit_role": task.default_exit_role,
-            })
+            }
+            if task_env_ref:
+                emit_data["task_env_ref"] = task_env_ref
+            self._emit("orchestrator.task.created", emit_data)
             if not self._suppress_emit:
                 self._emitted_task_events.add(task_id)
 
@@ -1039,6 +1059,68 @@ class Orchestrator:
             raise PermissionError(
                 f"Image {image!r} is not in the bundle's allowed_images list"
             )
+
+    def register_bundle_env(self, bundle_url: str, task_environment: dict) -> None:
+        """Register a bundle's task_environment section for later task_env_ref synthesis.
+
+        Called during bundle pre-load (before triggers arrive). The stored env
+        serves as the default when a trigger does not supply its own task_env.
+        """
+        self._bundle_env_overrides[bundle_url] = dict(task_environment)
+
+    @staticmethod
+    def _merge_task_env(bundle_env: dict | None, trigger_env: Any) -> dict | None:
+        """Merge bundle-declared task_environment with trigger-supplied task_env.
+
+        Priority: trigger fields override bundle fields. If neither is present,
+        returns None.
+        """
+        if not bundle_env and not trigger_env:
+            return None
+
+        result: dict = {}
+
+        # bundle.yaml fields -> task_env_ref keys mapping
+        if bundle_env:
+            save = bundle_env.get("save")
+            if isinstance(save, dict):
+                result["save_ref"] = {
+                    "uri": save.get("uri", ""),
+                    "digest": save.get("digest", ""),
+                    "size": save.get("size", 0),
+                }
+            mods = bundle_env.get("mods")
+            if isinstance(mods, dict):
+                result["mods_ref"] = mods
+            if bundle_env.get("factorio_version"):
+                result["factorio_version"] = bundle_env["factorio_version"]
+            if bundle_env.get("scenario"):
+                result["scenario"] = bundle_env["scenario"]
+            if bundle_env.get("map_seed") is not None:
+                result["map_seed"] = str(bundle_env["map_seed"])
+            acceptance = bundle_env.get("acceptance")
+            if isinstance(acceptance, dict):
+                result["acceptance_ref"] = {
+                    "repo": acceptance.get("repo", ""),
+                    "sha": acceptance.get("sha", ""),
+                }
+                if acceptance.get("path"):
+                    result["acceptance_ref"]["path"] = acceptance["path"]
+            budget = bundle_env.get("budget")
+            if isinstance(budget, dict):
+                result["budget"] = {
+                    k: v for k, v in budget.items()
+                    if k in ("wall_seconds", "ticks") and v is not None
+                }
+
+        # Trigger task_env overrides bundle defaults field-by-field
+        if isinstance(trigger_env, dict):
+            for key in ("save_ref", "mods_ref", "factorio_version", "scenario",
+                        "map_seed", "acceptance_ref", "budget"):
+                if key in trigger_env and trigger_env[key] is not None:
+                    result[key] = trigger_env[key]
+
+        return result if result else None
 
     @staticmethod
     def _stable_id(*parts: str) -> str:

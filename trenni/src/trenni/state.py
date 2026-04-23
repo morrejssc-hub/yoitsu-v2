@@ -59,6 +59,10 @@ class TaskState:
     # Bundle-declared exit role (e.g. "evaluator"); task terminal is determined by
     # this role's job reaching a terminal state, not by all-jobs conjunction (§2.3).
     default_exit_role: str = "evaluator"
+    # Task environment fingerprint (factorio save, mods, version, scenario, etc.)
+    # Set from orchestrator.task.created.data.task_env_ref; preserved across
+    # checkpoint serialize/deserialize. None for legacy tasks.
+    task_env_ref: dict | None = None
 
 
 @dataclass
@@ -113,28 +117,35 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
     match event_type:
         case "trigger.manual.received" | "trigger.external.received":
             task_id = data.get("task_id", "")
+            task_env_ref = data.get("task_env_ref")
             if task_id and task_id not in state.tasks:
                 state.tasks[task_id] = TaskState(
                     task_id=task_id,
                     goal=data.get("goal", ""),
                     bundle_url=data.get("bundle_url", ""),
                     default_exit_role=data.get("default_exit_role") or data.get("role", "worker"),
+                    task_env_ref=task_env_ref if isinstance(task_env_ref, dict) and task_env_ref else None,
                 )
 
         case "orchestrator.task.created":
             task_id = data.get("task_id", "")
+            task_env_ref = data.get("task_env_ref")
             if task_id and task_id not in state.tasks:
                 state.tasks[task_id] = TaskState(
                     task_id=task_id,
                     goal=data.get("goal", ""),
                     bundle_url=data.get("bundle", "") or data.get("bundle_url", ""),
                     default_exit_role=data.get("default_exit_role", "worker"),
+                    task_env_ref=task_env_ref if isinstance(task_env_ref, dict) and task_env_ref else None,
                 )
             # P1-A: always update default_exit_role from event payload even if task already exists
             if task_id in state.tasks:
                 exit_role = data.get("default_exit_role")
                 if exit_role:
                     state.tasks[task_id].default_exit_role = exit_role
+                # Update task_env_ref if provided (trigger override wins)
+                if isinstance(task_env_ref, dict) and task_env_ref:
+                    state.tasks[task_id].task_env_ref = task_env_ref
 
         case "orchestrator.task.completed":
             task_id = data.get("task_id", "")

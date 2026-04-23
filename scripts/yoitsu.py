@@ -277,6 +277,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="Alias for --exit-role",
     )
+    submit.add_argument(
+        "--task-env",
+        default="",
+        metavar="JSON_OR_PATH",
+        help="task_env dict as JSON string, or path to bundle.yaml to auto-load task_environment",
+    )
 
     status = sub.add_parser("status", help="Show task and job status")
     status.add_argument("--task-id", required=True, metavar="ID", help="Task ID to inspect")
@@ -328,10 +334,48 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_bundle_task_env(path_or_json: str) -> dict | None:
+    """Load task_environment from a bundle.yaml file or parse JSON string.
+
+    If the argument looks like a file path (ends with .yaml/.yml or exists
+    on disk), treat it as a bundle.yaml path and extract the
+    task_environment section. Otherwise, parse it as a JSON string.
+    """
+    import os
+    import yaml
+
+    if not path_or_json:
+        return None
+
+    # Try as file path first
+    if path_or_json.endswith(('.yaml', '.yml')) or os.path.isfile(path_or_json):
+        try:
+            with open(path_or_json) as f:
+                bundle = yaml.safe_load(f) or {}
+            env = bundle.get("task_environment")
+            if isinstance(env, dict):
+                return env
+        except Exception:
+            pass
+        return None
+
+    # Try as JSON
+    try:
+        parsed = json.loads(path_or_json)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    return None
+
+
 def _cmd_submit(args: argparse.Namespace) -> int:
     task_id = args.task_id or str(uuid.uuid4())
     workspace_repo = args.workspace_repo or args.bundle_url
     default_exit_role = args.default_exit_role or args.exit_role or args.role
+
+    # Load task_env from --task-env arg (bundle.yaml or JSON)
+    task_env = _load_bundle_task_env(args.task_env)
 
     payload = {
         "source_id": "yoitsu-script",
@@ -345,6 +389,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
             "default_exit_role": default_exit_role,
         },
     }
+    if task_env:
+        payload["data"]["task_env"] = task_env
 
     with _client(args.pasloe_url) as client:
         response = client.post("/events", json=payload)
@@ -357,6 +403,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
     print(f"  bundle   : {args.bundle_url}")
     print(f"  workspace: {workspace_repo}")
     print(f"  role     : {args.role}")
+    if task_env:
+        print(f"  task_env : {json.dumps(task_env)[:120]}")
     print("")
     print("Track status with:")
     print(f"  ./scripts/yoitsu status --task-id {task_id}")
