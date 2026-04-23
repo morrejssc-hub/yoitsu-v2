@@ -103,7 +103,7 @@ def test_start_container_emits_supervisor_container_started(monkeypatch) -> None
     assert container_id == "pod-1-sidecar"
     assert emitted == [
         (
-            "supervisor.container_started",
+            "supervisor.container.started",
             {
                 "pod_id": "pod-1",
                 "job_id": "job-1",
@@ -126,7 +126,7 @@ def test_stop_container_emits_only_when_removed(monkeypatch) -> None:
     assert tm.stopped == [("pod-1", "pod-1-sidecar")]
     assert emitted == [
         (
-            "supervisor.container_stopped",
+            "supervisor.container.stopped",
             {
                 "pod_id": "pod-1",
                 "job_id": "job-1",

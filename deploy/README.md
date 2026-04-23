@@ -1,81 +1,27 @@
-# Deploy — Podman Quadlet
+# Deploy — Deployment Files
 
-Rootless Podman quadlet units for yoitsu-v2. Runs PostgreSQL + Pasloe as a pod under systemd user session.
+本目录包含部署相关的 service 文件和 env 模板。
 
-## Setup
+- `systemd/` — Trenni 宿主机部署（当前推荐）。见 `../docs/design/trenni-host-deploy.md`
+- `quadlet/` — Pasloe + PostgreSQL quadlet 单元（仍可用）
 
-### 1. Build the Pasloe image
+> 旧版 Trenni quadlet 配置已废弃，不再推荐使用。
 
-From the repo root:
+## 快速部署 Pasloe + PostgreSQL
 
 ```bash
+# 1. 构建 Pasloe 镜像（从仓库根目录）
 podman build -f pasloe/Dockerfile -t localhost/yoitsu-v2-pasloe:dev .
-```
 
-### 2. Install env files
-
-```bash
+# 2. 安装 env 文件和 quadlet 单元
 mkdir -p ~/.config/containers/systemd/yoitsu-v2
-
-cp deploy/quadlet/postgres.env.example ~/.config/containers/systemd/yoitsu-v2/postgres.env
-cp deploy/quadlet/pasloe.env.example   ~/.config/containers/systemd/yoitsu-v2/pasloe.env
-
-# Edit passwords if needed
-$EDITOR ~/.config/containers/systemd/yoitsu-v2/postgres.env
-```
-
-### 3. Install quadlet units
-
-```bash
-cp deploy/quadlet/*.container ~/.config/containers/systemd/yoitsu-v2/
-cp deploy/quadlet/*.pod       ~/.config/containers/systemd/yoitsu-v2/
-cp deploy/quadlet/*.volume    ~/.config/containers/systemd/yoitsu-v2/
-
+cp deploy/quadlet/*.env.example ~/.config/containers/systemd/yoitsu-v2/
+cp deploy/quadlet/*.{container,pod,volume} ~/.config/containers/systemd/yoitsu-v2/
 systemctl --user daemon-reload
-```
 
-### 4. Start
-
-```bash
+# 3. 启动
 systemctl --user start yoitsu-v2.pod
-```
 
-Check status:
-
-```bash
-systemctl --user status yoitsu-v2-postgres.service
-systemctl --user status yoitsu-v2-pasloe.service
+# 4. 验证
 curl http://127.0.0.1:8080/health
-```
-
-### 5. Run the runner
-
-Copy the example runner env file and edit as needed:
-
-```bash
-cp deploy/quadlet/runner.env.example .env
-$EDITOR .env   # set OPENAI_API_KEY, RUNNER_LLM_API_BASE, RUNNER_PASLOE_URL, etc.
-```
-
-Then run a job (`.env` is loaded automatically from the working directory):
-
-```bash
-uv run python -m runner \
-  --bundle ./smoke-bundle \
-  --role worker \
-  --goal "your goal here"
-```
-
-Or pass config explicitly without `.env`:
-
-```bash
-OPENAI_BASE_URL=https://api.openai.com/v1 \
-OPENAI_API_KEY=sk-... \
-uv run python -m runner --bundle ./smoke-bundle --role worker --goal "..."
-```
-
-## Stop
-
-```bash
-systemctl --user stop yoitsu-v2.pod
 ```

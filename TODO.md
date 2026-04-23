@@ -2,38 +2,38 @@
 
 记录已讨论、有共识但当前不做的工程改造。每条注明：动机、暂缓原因、重新考虑触发条件。
 
-`redesign.md` 仍是设计权威；本文件只记"想做但暂缓"的工程改造，避免它们被遗忘或在不合适的时机被仓促引入。
+当前权威设计见 `docs/README.md` 下列出的 `docs/design/` 文档。`redesign.md` 只保留历史背景；`docs/reports/` 只保留报告，不作为实现契约。
 
 ---
 
-## 1. JobManager 后端抽象 + `podman kube play` 化
+## 1. Supervisor 后端抽象 + `podman kube play` 化
 
 **动机**
 
-- 让 JobManager 可以替换后端（`PodmanJobManager` / `KubernetesJobManager`），为 redesign §10 "Phase 3+ 评估 k8s" 铺路。
+- 让 Supervisor 可以替换后端（`PodmanSupervisor` / `KubernetesSupervisor`），为后续 k8s 迁移铺路。
 - 把 Pod / container 创建从 imperative `podman run` 统一为 declarative k8s YAML 模板；同一份模板既能喂 podman 又能喂 kubectl。
 
 **暂缓原因**
 
 `podman kube play` 没有"往运行中的 Pod 增量加 container"的语义——k8s 里 Pod spec 本身不可变，`podman kube play --replace` 会 tear down 整个 Pod 再重建，杀掉运行中的 Coordinator / Agent。
 
-而 yoitsu 的 Pod 模型（redesign §6.1）要求 Pod 起来时**只有 Coordinator**，Agent 和 sidecar 由 capability.setup() 通过 container_api 动态拉起。这与 `kube play` 的 declarative apply 模型在 podman 当前实现下无法两全。
+而 yoitsu 的 Pod 模型要求 Pod 起来时**只有 Coordinator**，Agent 和 sidecar 由 capability setup 通过 container primitives 动态拉起。这与 `kube play` 的 declarative apply 模型在 podman 当前实现下无法两全。
 
 **重新考虑触发**
 
 任意一项：
 
 - `podman kube play` 增加 Pod 增量更新能力（关注 podman 上游 roadmap）；或
-- yoitsu 决定改 Pod 模型为"启动时一次性 declare 所有 container"（需重写 redesign §6 + capability 抽象）；或
+- yoitsu 决定改 Pod 模型为"启动时一次性 declare 所有 container"（需重写 `docs/design/trenni-pod-runtime.md` + capability 抽象）；或
 - 项目实际开始迁 k8s（届时 ephemeral container / `kubectl exec` 等可作为 declarative add 的替代路径）。
 
 **当前如何不被绊倒**
 
-- JobManager 的对外接口（`launch_job` / `destroy_job` / 容器原语 API）保持后端无关——未来换实现只动 JobManager 内部，不破 TaskManager 与 Coordinator client。
+- Supervisor 的对外接口（`launch_job` / `destroy_job` / container primitives）保持后端无关，未来换实现时不破 Orchestrator 与 Coordinator client。
 
 ---
 
-## 2. `CapabilityContext` 字段收敛（coordinator-main-decouple 后续）
+## 2. `CapabilityContext` 字段收敛
 
 **动机**
 
@@ -124,6 +124,33 @@ bundle 是 coordinator 的只读加载物，不再在 finalize 阶段 push。wor
 
 ---
 
-## ~~8. Git capability 并发 push 冲突~~（Phase 1 已完成，2026-04-20）
+## 8. Git branch + PR 流程硬化
 
-git capability 现已切换到每个 job 使用独立 `job/<job_id>` 工作分支，并在 finalize 阶段通过 GitHub API 创建 PR；Coordinator 会把 PR URL 纳入 `published_refs`，避免多个 worker 并发直接 push `main` 时互相冲突。
+**动机**
+
+用每个 job 独立 `job/<job_id>` 分支 + GitHub PR 作为 workspace 发布路径，避免多个 worker 并发直接 push `main` 时互相覆盖。
+
+**当前事实**
+
+- `coordinator.git_ops` 已有 branch、push、create PR、auto-merge、fetch PR、rebase helper。
+- Coordinator 能从 `coordinator.capability.completed` / `data.name = "git.pr_opened"` 中提取 PR URL，并写入 `coordinator.job.completed.data.published_refs`。
+- `ingress` + Orchestrator 已能接收 PR webhook 并 emit `orchestrator.pr.updated`。
+- 但根目录可见的 `factorio-bundle/capabilities/git.py` 仍直接 push `main`，不能再称为“真实 bundle 已完成 branch + PR 迁移”。
+
+**暂缓原因**
+
+branch + PR 是跨 bundle、GitHub repo settings、CI required checks 的发布策略，不只是根仓库 helper 函数。当前先保留 helper 与 ingress 通路，不强行声明所有 bundle 已迁移。
+
+**重新考虑触发**
+
+任意一项：
+
+- factorio bundle 重新纳入根仓库维护，并决定以 PR 作为默认发布方式；
+- 多 worker 并发 push `main` 在真实运行里再次成为瓶颈；
+- workspace 仓库已配置 GitHub Actions、required checks 和 auto-merge。
+
+**当前如何不被绊倒**
+
+- 真实 bundle 未迁移前，不依赖 PR webhook 完成 task 闭环。
+- 迁移时必须让 git capability 显式传 `branch=job/<job_id>`，不要依赖 `git_push()` 的 `main` 默认值。
+- 自动 resolver 仍按第 5 项暂缓处理，不把 repair 逻辑塞进现有 task 生命周期。

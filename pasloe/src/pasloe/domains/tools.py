@@ -115,16 +115,38 @@ async def tool_stats(
         )
     q = q.group_by(ToolDetail.tool_name)
     rows = (await db.execute(q)).all()
-    return {
-        "by_tool": {
-            (r[0] or "unknown"): {
-                "calls": r[1],
-                "successes": r[2],
-                "avg_duration_ms": float(r[3] or 0.0),
-            }
-            for r in rows
+    stats = {
+        (r[0] or "unknown"): {
+            "calls": r[1],
+            "successes": r[2],
+            "avg_duration_ms": float(r[3] or 0.0),
+            "by_kind": {},
         }
+        for r in rows
     }
+
+    kind_q = (
+        select(ToolDetail.tool_name, ToolDetail.kind, func.count())
+        .where(ToolDetail.state == "result")
+    )
+    if since:
+        kind_q = kind_q.join(EventRecord, EventRecord.id == ToolDetail.event_id).where(
+            EventRecord.ts >= since
+        )
+    kind_rows = (await db.execute(kind_q.group_by(ToolDetail.tool_name, ToolDetail.kind))).all()
+    for tool_name, kind, count in kind_rows:
+        bucket = stats.setdefault(
+            tool_name or "unknown",
+            {
+                "calls": 0,
+                "successes": 0,
+                "avg_duration_ms": 0.0,
+                "by_kind": {},
+            },
+        )
+        bucket["by_kind"][kind or "unknown"] = count
+
+    return {"by_tool": stats}
 
 
 domain = EventDomain(

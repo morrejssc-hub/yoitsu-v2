@@ -8,7 +8,7 @@ Per event-taxonomy.md §5.1:
   - `observation.*` → `coordinator.analyzer.*` + `coordinator.stage.*`
   - `capability.*` → `coordinator.capability.*`
   - `agent.stage.*` → `coordinator.stage.*` (Scheme A: logical归属)
-  - `agent.job.spawn_request` → split into `agent.job.requested` + `agent.task.requested`
+  - `agent.job.spawn_request` → `agent.job.requested`
   - `supervisor.coordinator_post_completion_crash` → `supervisor.job.crashed`
   - New: `trenni.control_plane.*`, `supervisor.job.queued/dequeued`
 """
@@ -55,6 +55,8 @@ class EventTypes:
     SUPERVISOR_JOB_LAUNCHED = "supervisor.job.launched"
     SUPERVISOR_JOB_FAILED = "supervisor.job.failed"
     SUPERVISOR_JOB_CRASHED = "supervisor.job.crashed"
+    SUPERVISOR_CONTAINER_STARTED = "supervisor.container.started"
+    SUPERVISOR_CONTAINER_STOPPED = "supervisor.container.stopped"
 
     # Coordinator: stage events
     COORDINATOR_STAGE_ENTERED = "coordinator.stage.entered"
@@ -84,8 +86,7 @@ class EventTypes:
     AGENT_JOB_STARTED = "agent.job.started"
     AGENT_JOB_COMPLETED = "agent.job.completed"
     AGENT_JOB_FAILED = "agent.job.failed"
-    AGENT_JOB_REQUESTED = "agent.job.requested"        # split from spawn_request
-    AGENT_TASK_REQUESTED = "agent.task.requested"      # split from spawn_request
+    AGENT_JOB_REQUESTED = "agent.job.requested"        # replaces spawn_request
     AGENT_LLM_REQUEST = "agent.llm.request"
     AGENT_LLM_RESPONSE = "agent.llm.response"
     AGENT_TOOL_CALLED = "agent.tool.called"
@@ -269,7 +270,7 @@ class SupervisorJobCrashedData(BaseModel):
     model_config = {"extra": "allow"}
 
 
-# --- Agent spawn payloads (split into two types) ---
+# --- Agent spawn payloads ---
 
 class JobDescriptor(BaseModel):
     role: str
@@ -306,22 +307,6 @@ class AgentJobRequestedData(BaseModel):
                 }],
             }
         return data
-
-
-class TaskRequest(BaseModel):
-    goal: str
-    role: str
-    bundle_url: str = ""
-    workspace_repo: str = ""
-
-    model_config = {"extra": "allow"}
-
-
-class AgentTaskRequestedData(BaseModel):
-    job_id: str
-    tasks: list[TaskRequest]
-
-    model_config = {"extra": "allow"}
 
 
 # --- Tool result payload (with kind field) ---

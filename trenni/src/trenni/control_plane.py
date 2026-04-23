@@ -160,7 +160,7 @@ class ControlPlane:
             ports=ports,
         )
         self._emit_supervisor(
-            "supervisor.container_started",
+            EventTypes.SUPERVISOR_CONTAINER_STARTED,
             pod_id=pod_id,
             container_id=container_id,
             name=name,
@@ -172,7 +172,7 @@ class ControlPlane:
         removed = self._tm.stop_container(pod_id, container_id)
         if removed:
             self._emit_supervisor(
-                "supervisor.container_stopped",
+                EventTypes.SUPERVISOR_CONTAINER_STOPPED,
                 pod_id=pod_id,
                 container_id=container_id,
             )
@@ -189,6 +189,7 @@ class ControlPlane:
         """Main event loop. Blocks forever."""
         self._rebuild_with_retry()
         self._pasloe.register_source(metadata={"component": "trenni"})
+        self._emit_lifecycle(EventTypes.TRENNI_CONTROL_PLANE_STARTED, reason="startup")
         logger.info("Trenni ControlPlane running")
 
         while True:
@@ -257,7 +258,7 @@ class ControlPlane:
                 raise
 
     def _emit_supervisor(self, event_type: str, *, pod_id: str, **fields: object) -> None:
-        """Emit a supervisor.container_* event inline (called from API thread).
+        """Emit a supervisor.container.* event inline (called from API thread).
 
         Looks up job_id by pod_id for correlation. Failures are logged but
         not raised — audit emission must not break the container API.
@@ -293,6 +294,17 @@ class ControlPlane:
             logger.info(f"Checkpoint written: size={size_bytes}B duration={duration_ms}ms")
         except Exception as exc:
             logger.warning(f"Checkpoint write failed: {exc}")
+            try:
+                self._pasloe.append_event(
+                    EventTypes.TRENNI_CHECKPOINT_FAILED,
+                    data={
+                        "reason": str(exc),
+                        "retry_at": time.time()
+                        + self._settings.checkpoint_interval_seconds,
+                    },
+                )
+            except Exception:
+                pass
 
     def _backfill(self) -> None:
         """Check for pods that exited without a proper terminal event."""

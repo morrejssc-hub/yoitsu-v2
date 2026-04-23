@@ -479,9 +479,6 @@ class Orchestrator:
         elif event_type == "agent.job.requested":
             self._handle_job_requested(event)
 
-        elif event_type == "agent.task.requested":
-            self._handle_task_requested(event)
-
         elif event_type == "coordinator.capability.completed":
             self._remember_pr_url(event)
 
@@ -749,69 +746,6 @@ class Orchestrator:
                 # planner spawns after workers already finished/failed).
                 self._check_waiting_specs(None)
 
-    def _handle_task_requested(self, event: dict) -> None:
-        """Create new Tasks with root Jobs (agent.task.requested)."""
-        data, event_id = self._event_payload(event)
-        parent_job_id = data.get("job_id", "")
-        parent_job = self.state.jobs.get(parent_job_id)
-        task_specs = data.get("tasks") or []
-
-        # P2-b: parent_job may be missing (race / replay gap) — degrade gracefully
-        if parent_job is None:
-            logger.warning(f"Parent job {parent_job_id[:8]} not found for task.requested")
-            return
-
-        for index, task_spec in enumerate(task_specs):
-            goal = task_spec.get("goal", "")
-            role = task_spec.get("role", "worker")
-            bundle_url = task_spec.get("bundle_url", "")
-            if not bundle_url and parent_job:
-                bundle_url = parent_job.bundle_url
-            workspace_repo = task_spec.get("workspace_repo", "")
-            if not workspace_repo and parent_job:
-                workspace_repo = parent_job.workspace_repo
-            if not workspace_repo:
-                workspace_repo = bundle_url
-
-            task_id = task_spec.get("task_id") or self._stable_id(
-                "task", "spawn", event_id, str(index),
-                parent_job_id, goal, role, bundle_url, workspace_repo,
-            )
-            job_id = self._stable_id("job", "spawn", task_id, role)
-
-            if task_id not in self._emitted_task_events:
-                # Spawned tasks use their own entry role as the exit role;
-                # the spawning agent can override via task_spec["exit_role"].
-                default_exit_role = task_spec.get("exit_role") or role
-                self._emit("orchestrator.task.created", {
-                    "task_id": task_id,
-                    "goal": goal,
-                    "bundle": bundle_url,
-                    "trigger": f"spawn_from_{parent_job_id[:8]}",
-                    "default_exit_role": default_exit_role,
-                })
-                if not self._suppress_emit:
-                    self._emitted_task_events.add(task_id)
-                if task_id not in self.state.tasks:
-                    self.state.tasks[task_id] = TaskState(
-                        task_id=task_id, goal=goal, bundle_url=bundle_url,
-                        default_exit_role=default_exit_role,
-                    )
-
-            add_job_to_state(
-                self.state,
-                job_id=job_id,
-                task_id=task_id,
-                role=role,
-                bundle_url=bundle_url,
-                workspace_repo=workspace_repo,
-                goal=goal,
-            )
-            logger.info(
-                f"Spawned Task {task_id[:8]} Job {job_id[:8]} role={role!r} "
-                f"from {parent_job_id[:8]}"
-            )
-
     # ------------------------------------------------------------------
     # Pending job specs — release when after-deps satisfy condition
     # ------------------------------------------------------------------
@@ -876,7 +810,7 @@ class Orchestrator:
             self._reject_pending_spec(job_id)
 
     def _release_pending_spec(self, job_id: str) -> None:
-        """Move a waiting job spec into the JobManager queue."""
+        """Move a waiting job spec into the Supervisor queue."""
         spec = self._pending_job_specs.pop(job_id, None)
         if spec is None:
             return

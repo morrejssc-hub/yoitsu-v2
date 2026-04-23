@@ -29,6 +29,7 @@ class TaskDetail(EventDetailBase):
     # Per §2.6: exit_job_id for pending/completed/failed events.
     # Schema managed by create_all() — requires a fresh database (no ALTER TABLE migration).
     exit_job_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    default_exit_role: Mapped[str | None] = mapped_column(String, nullable=True)
     # For pending events: reason (exit_failed / exit_result_invalid)
     reason: Mapped[str | None] = mapped_column(String, nullable=True)
 
@@ -43,6 +44,7 @@ class TaskDetail(EventDetailBase):
             bundle=data.get("bundle") or None,
             summary=data.get("summary") or data.get("error") or None,
             exit_job_id=data.get("exit_job_id") or None,
+            default_exit_role=data.get("default_exit_role") or None,
             reason=data.get("reason") or None,  # for pending events
         )
 
@@ -51,7 +53,7 @@ class TaskDetail(EventDetailBase):
             "task_id": self.task_id,
             "state": self.state,
         }
-        for key in ("goal", "bundle", "summary", "exit_job_id", "reason"):
+        for key in ("goal", "bundle", "summary", "exit_job_id", "default_exit_role", "reason"):
             v = getattr(self, key)
             if v:
                 payload[key] = v

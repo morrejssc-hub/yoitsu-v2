@@ -1,8 +1,10 @@
 # Yoitsu-v2 Phase 1-2 冒烟测试修复报告
 
-**日期**: 2026-04-18  
-**状态**: Phase 1-2 core 完成，full closure 待验证  
+**日期**: 2026-04-18
+**状态**: Historical（非当前契约）
 **版本**: v3 (追加 crash diagnostic 修复)
+
+> 本报告记录当时的排障过程，里面保留了旧事件名和旧工具名。当前事件与 spawn 契约以 `../design/event-taxonomy.md`、`../design/flat-task-model.md` 为准。
 
 ---
 

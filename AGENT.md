@@ -30,7 +30,7 @@ Only emit event types `coordinator.capability.completed` or `coordinator.capabil
 
 ## Event naming
 
-`<component>.<noun>.<verb>` — e.g. `orchestrator.task.created`, `coordinator.job.completed`, `supervisor.job.launched`. See `docs/event-taxonomy.md` for the full taxonomy.
+`<source>.<type>.<step>` — e.g. `orchestrator.task.created`, `coordinator.job.completed`, `supervisor.job.launched`. See `docs/design/event-taxonomy.md` for the full taxonomy.
 
 ## Testing
 
@@ -39,7 +39,7 @@ uv run pytest -x -q                    # fast feedback loop
 uv run pytest trenni/tests -x -q      # component-scoped
 ```
 
-Tests use lightweight fakes (`_FakeJobManager`, `_FakePasloeClient`), not heavy mocks. Keep that pattern. Trenni tests use `pythonpath = ["src"]` per `trenni/pyproject.toml`.
+Tests use lightweight fakes (`_FakeSupervisor` / legacy `_FakeJobManager`, `_FakePasloeClient`), not heavy mocks. Keep that pattern. Trenni tests use `pythonpath = ["src"]` per `trenni/pyproject.toml`.
 
 ## Trenni architecture
 
@@ -47,6 +47,6 @@ Three layers — don't cross boundaries:
 
 - `ControlPlane`: owns all Pasloe I/O (poll, append, rebuild). Calls the other layers.
 - `Orchestrator`: pure business logic + state. No HTTP. Queues emissions via `_pending_emissions`.
-- `JobManager`: Podman CLI subprocess calls only.
+- `Supervisor`: Podman/runtime adapter calls only.
 
 After each `Orchestrator` call, `ControlPlane` drains `_pending_emissions` and writes to Pasloe.

@@ -1,10 +1,10 @@
 # Yoitsu v2 系统设计
 
-**状态**: Draft (rev 3)  
-**日期**: 2026-04-19  
-**前置讨论**: 基于 v1 三次实验与重构的经验总结  
-**rev 2 变更**: 删除 Trace 独立概念（沿用 v1 领域表模型）；Phase 0 直接从 Podman 起步；Bundle 必须远程 git repo 通过 clone 获取；Job wall-clock 超时（放宽至 8h）；清理 §2/§7 事件命名一致性；analyzer 幂等键简化  
-**rev 3 变更**（同步至代码与 docs/）：事件 taxonomy 落地（source.type.step，`runtime.job.*`→`coordinator.job.*`，`observation.*`→`coordinator.analyzer.*` + `coordinator.stage.*`，`capability.*`→`coordinator.capability.*`，`agent.stage.transition` 删除，`agent.job.spawn_request` 拆成 `agent.job.requested`/`agent.task.requested`，`supervisor.coordinator_post_completion_crash`→`supervisor.job.crashed`，新增 `supervisor.job.queued/dequeued` 与 `trenni.control_plane.*`）；Trenni 重构为三层（ControlPlane / Orchestrator / Supervisor），容器原语 API 归 Supervisor；Capability 新契约 `setup(ctx)/finalize(ctx) -> CapabilityResult`；Runner 终止改为 `finish_reason` + `ToolResult.kind`；Phase 2 full closure 已验收
+**状态**: Historical draft（非当前契约）
+**日期**: 2026-04-23
+**前置讨论**: 基于 v1 三次实验与重构的经验总结
+**rev 2 变更**: 删除 Trace 独立概念（沿用 v1 领域表模型）；Phase 0 直接从 Podman 起步；Bundle 必须远程 git repo 通过 clone 获取；Job wall-clock 超时（放宽至 8h）；清理 §2/§7 事件命名一致性；analyzer 幂等键简化
+**当前说明**: 本文件保留系统设计背景，但包含若干已舍弃的临时决策。当前事件、spawn、checkpoint、Pod runtime 契约以 `docs/design/event-taxonomy.md`、`docs/design/flat-task-model.md`、`docs/design/trenni-checkpoint.md`、`docs/design/trenni-pod-runtime.md` 为准。
 
 ---
 
@@ -40,7 +40,7 @@ Observation 和改进不能只是事件流中的标注——它们必须体现�
 
 一个 agent 无法同时执行任务和改进自己的执行方式。多 agent 协作（planner、worker、evaluator、optimizer、implementer）是实现自举的必要结构。
 
-**推论**：系统支持 spawn()，一个 Job 可以在同一 Task 下请求启动其他 Job（`agent.job.requested`，sibling 扩展），也可以请求开一个独立的新 Task（`agent.task.requested`，完整 task spec）。
+**当前推论**：系统支持 `spawn_job()`，一个 Job 可以在同一 Task 下请求启动其他 sibling Job（`agent.job.requested`）。`spawn_task()` / `agent.task.requested` 已舍弃，普通 Agent 不负责创建独立 Task。
 
 ---
 
@@ -791,7 +791,7 @@ GET    /pod
 
 ### 7.1 事件命名约定
 
-`<source>.<type>.<step>` 三段式（源自 `docs/event-taxonomy.md`）：
+`<source>.<type>.<step>` 三段式（源自 `docs/design/event-taxonomy.md`）：
 
 | 段 | 含义 | 常见取值 |
 |---|---|---|

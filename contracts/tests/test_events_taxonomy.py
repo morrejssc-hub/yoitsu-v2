@@ -72,6 +72,12 @@ class TestNewConstantsExist:
     def test_supervisor_job_crashed(self):
         assert ev.EventTypes.SUPERVISOR_JOB_CRASHED == "supervisor.job.crashed"
 
+    def test_supervisor_container_started(self):
+        assert ev.EventTypes.SUPERVISOR_CONTAINER_STARTED == "supervisor.container.started"
+
+    def test_supervisor_container_stopped(self):
+        assert ev.EventTypes.SUPERVISOR_CONTAINER_STOPPED == "supervisor.container.stopped"
+
     # Coordinator stage events
     def test_coordinator_stage_entered(self):
         assert ev.EventTypes.COORDINATOR_STAGE_ENTERED == "coordinator.stage.entered"
@@ -431,13 +437,18 @@ class TestLegacyAliases:
 # ===========================================================================
 
 class TestSpawnModelsReplaced:
-    """Old SpawnTask / SpawnRequestData should be removed; new JobDescriptor / TaskRequest used."""
+    """Old SpawnTask / SpawnRequestData should be removed; only JobDescriptor remains."""
 
     def test_no_spawn_request_data(self):
         assert not hasattr(ev, "SpawnRequestData")
 
     def test_no_spawn_task(self):
         assert not hasattr(ev, "SpawnTask")
+
+    def test_no_agent_task_requested_contract(self):
+        assert not hasattr(ev.EventTypes, "AGENT_TASK_REQUESTED")
+        assert not hasattr(ev, "TaskRequest")
+        assert not hasattr(ev, "AgentTaskRequestedData")
 
     def test_job_descriptor_exists(self):
         assert hasattr(ev, "JobDescriptor")

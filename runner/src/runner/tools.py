@@ -120,6 +120,10 @@ _spawn_job.__tool_schema__ = {  # type: ignore[attr-defined]
                                 "items": {"type": "string"},
                                 "description": "Roles to wait for before launching",
                             },
+                            "condition": {
+                                "type": "string",
+                                "description": "Scheduling condition: immediate, all_completed, all_terminal, or any_failed",
+                            },
                         },
                         "required": ["role"],
                     },

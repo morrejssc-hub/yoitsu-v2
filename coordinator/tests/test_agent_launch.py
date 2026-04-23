@@ -38,7 +38,7 @@ def test_build_agent_launch_uses_pod_scoped_volumes_and_runner_command() -> None
         "ship fix",
     ]
     assert "--job-id" in command
-    assert "--target" in command
+    assert "--workspace" in command
     assert "--comms-socket" in command
     assert "--job-timeout" in command
     assert ["--pasloe-url", "http://pasloe:8080"] == command[-2:]

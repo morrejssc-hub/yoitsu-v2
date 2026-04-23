@@ -1,7 +1,7 @@
 # Trenni 宿主机部署手册
 
-**状态**: Active  
-**替代**: `deploy/quadlet/yoitsu-v2-trenni.container`（已 deprecated）  
+**状态**: Active
+**替代**: `deploy/quadlet/yoitsu-v2-trenni.container`（已 deprecated）
 **原因**: Trenni 部署在容器内时，管理 Job Pod 需要挂载宿主机 `podman.sock`（Podman-in-Podman），在 rootless 环境下会导致 SELinux 阻断、UID 映射不可靠、fuse-overlayfs 退化等问题。直接在宿主机运行消除了这一根因。
 
 ---

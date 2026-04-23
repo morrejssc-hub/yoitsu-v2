@@ -134,7 +134,23 @@ class TestTaskDetailPendingEvent:
         assert detail.task_id == "t1"
         assert detail.state == "created"
         assert detail.exit_job_id is None
+        assert detail.default_exit_role == "evaluator"
         assert detail.reason is None
+
+    def test_to_payload_includes_default_exit_role(self) -> None:
+        """created events preserve the default exit role for task queries."""
+        detail = TaskDetail.from_event(
+            event_id="e8",
+            event_type="orchestrator.task.created",
+            data={
+                "task_id": "t1",
+                "goal": "g",
+                "bundle": "b",
+                "default_exit_role": "verifier",
+            },
+        )
+        payload = detail.to_payload()
+        assert payload["default_exit_role"] == "verifier"
 
 
 class TestTaskDetailFieldsExist:
@@ -160,3 +176,13 @@ class TestTaskDetailFieldsExist:
         )
         assert hasattr(detail, "reason")
         assert detail.reason is None  # default null
+
+    def test_default_exit_role_field_exists(self) -> None:
+        """TaskDetail must store the default_exit_role from task.created."""
+        detail = TaskDetail(
+            event_id="test",
+            task_id="t1",
+            state="created",
+        )
+        assert hasattr(detail, "default_exit_role")
+        assert detail.default_exit_role is None
