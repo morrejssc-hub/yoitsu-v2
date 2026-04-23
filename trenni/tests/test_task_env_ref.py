@@ -275,3 +275,45 @@ def test_bundle_env_save_ref_conversion():
     assert merged["save_ref"]["uri"] == "s3://yoitsu/saves/v3.zip"
     assert merged["save_ref"]["digest"] == "sha256:cd34"
     assert merged["save_ref"]["size"] == 8421376
+
+
+# ---------------------------------------------------------------------------
+# Issue #2: map_seed type normalization (both bundle and trigger → str)
+# ---------------------------------------------------------------------------
+
+def test_map_seed_normalized_to_str_from_trigger():
+    """Trigger-supplied map_seed (int) is stringified, same as bundle side."""
+    orch = _make_orchestrator()
+    merged = orch._merge_task_env(None, {"map_seed": 99999})
+    assert merged["map_seed"] == "99999"
+
+
+def test_map_seed_normalized_to_str_from_both():
+    """Both bundle (int) and trigger (int) produce str — comparable."""
+    orch = _make_orchestrator()
+    merged = orch._merge_task_env(
+        {"map_seed": 111},
+        {"map_seed": 222},  # trigger overrides
+    )
+    assert merged["map_seed"] == "222"
+    assert isinstance(merged["map_seed"], str)
+
+
+# ---------------------------------------------------------------------------
+# Issue #3: _bundle_env_overrides participates in checkpoint roundtrip
+# ---------------------------------------------------------------------------
+
+def test_bundle_env_overrides_serialized():
+    """serialize_state includes bundle_env_overrides; deserialize restores it."""
+    orch = _make_orchestrator()
+    orch.register_bundle_env("https://github.com/org/bundle", {
+        "factorio_version": "1.1.110",
+    })
+
+    data = orch.serialize_state()
+    assert "bundle_env_overrides" in data
+    assert data["bundle_env_overrides"]["https://github.com/org/bundle"]["factorio_version"] == "1.1.110"
+
+    orch2 = _make_orchestrator()
+    orch2.deserialize_state(data)
+    assert orch2._bundle_env_overrides["https://github.com/org/bundle"]["factorio_version"] == "1.1.110"

@@ -8,6 +8,7 @@ the pending emissions queue after each operation.
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 import uuid
@@ -348,6 +349,7 @@ class Orchestrator:
             },
             "pending_job_specs": dict(self._pending_job_specs),
             "pr_url_index": dict(self._pr_url_index),
+            "bundle_env_overrides": dict(self._bundle_env_overrides),
             "events_seen": self._events_seen,
         }
 
@@ -376,6 +378,7 @@ class Orchestrator:
         self._pr_url_index = dict(data.get("pr_url_index") or {})
         if not self._pr_url_index:
             self._rebuild_pr_url_index()
+        self._bundle_env_overrides = dict(data.get("bundle_env_overrides") or {})
         self._stall_recovered = set()
         self._events_seen = int(data.get("events_seen") or 0)
 
@@ -590,6 +593,11 @@ class Orchestrator:
             data.get("default_exit_role")
             or role
         )
+
+        # Lazy-load bundle.yaml task_environment when first seen for this bundle_url.
+        # Only during live processing (not replay) to keep replay deterministic.
+        if bundle_url and bundle_url not in self._bundle_env_overrides and not self._suppress_emit:
+            self._load_bundle_env_from_git(bundle_url)
 
         # Synthesize task_env_ref: trigger.task_env (highest priority) wins over
         # bundle-declared task_environment (loaded via _bundle_env_overrides).
@@ -1068,6 +1076,62 @@ class Orchestrator:
         """
         self._bundle_env_overrides[bundle_url] = dict(task_environment)
 
+    def _load_bundle_env_from_git(self, bundle_url: str) -> None:
+        """Lazy-load task_environment from bundle.yaml on first trigger.
+
+        Clones the bundle repo (shallow), parses bundle.yaml, and registers
+        the task_environment section. Only called during live processing,
+        never during replay — keeps replay deterministic.
+
+        Failures are logged but non-fatal; if the bundle has no
+        task_environment section or the clone fails, we proceed without defaults.
+        """
+        import os
+        import subprocess
+        import tempfile
+
+        logger.debug(f"Lazy-loading bundle env from {bundle_url}")
+        tmpdir: str | None = None
+        try:
+            tmpdir = tempfile.mkdtemp(prefix="yoitsu-bundle-")
+            result = subprocess.run(
+                ["git", "clone", "--depth", "1", "--quiet", bundle_url, tmpdir],
+                capture_output=True, text=True, timeout=30,
+            )
+            if result.returncode != 0:
+                logger.warning(f"git clone failed for {bundle_url}: {result.stderr.strip()}")
+                return
+
+            import yaml
+            bundle_yaml_path = os.path.join(tmpdir, "bundle.yaml")
+            if not os.path.isfile(bundle_yaml_path):
+                logger.debug(f"No bundle.yaml in {bundle_url}")
+                return
+
+            with open(bundle_yaml_path) as f:
+                bundle = yaml.safe_load(f) or {}
+
+            task_env = bundle.get("task_environment")
+            if isinstance(task_env, dict) and task_env:
+                self._bundle_env_overrides[bundle_url] = task_env
+                logger.info(
+                    f"Registered task_environment from {bundle_url}: "
+                    f"keys={list(task_env.keys())}"
+                )
+            else:
+                logger.debug(f"No task_environment section in {bundle_url}/bundle.yaml")
+        except subprocess.TimeoutExpired:
+            logger.warning(f"git clone timeout for {bundle_url}")
+        except Exception as exc:
+            logger.warning(f"Failed to load bundle env from {bundle_url}: {exc}")
+        finally:
+            if tmpdir:
+                import shutil
+                try:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+                except Exception:
+                    pass
+
     @staticmethod
     def _merge_task_env(bundle_env: dict | None, trigger_env: Any) -> dict | None:
         """Merge bundle-declared task_environment with trigger-supplied task_env.
@@ -1113,12 +1177,16 @@ class Orchestrator:
                     if k in ("wall_seconds", "ticks") and v is not None
                 }
 
-        # Trigger task_env overrides bundle defaults field-by-field
+        # Trigger task_env overrides bundle defaults field-by-field.
+        # Normalize map_seed to str for consistent comparison.
         if isinstance(trigger_env, dict):
             for key in ("save_ref", "mods_ref", "factorio_version", "scenario",
                         "map_seed", "acceptance_ref", "budget"):
                 if key in trigger_env and trigger_env[key] is not None:
-                    result[key] = trigger_env[key]
+                    if key == "map_seed":
+                        result[key] = str(trigger_env[key])
+                    else:
+                        result[key] = trigger_env[key]
 
         return result if result else None
 
