@@ -123,6 +123,34 @@ def test_execute_reclassifies_failed_toolresult_without_kind(monkeypatch: pytest
     assert emitted[-1][1]["kind"] == "runtime_error"
 
 
+def test_execute_serializes_non_string_toolresult_output() -> None:
+    def fake_tool() -> ToolResult:
+        return ToolResult(success=True, output=["one", "two"])  # type: ignore[arg-type]
+
+    fake_tool.__tool_schema__ = {
+        "type": "function",
+        "function": {
+            "name": "fake_tool",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    }
+
+    dispatcher = ToolDispatcher({"fake_tool": fake_tool}, emitter=_Emitter())
+    result = dispatcher.execute(
+        "fake_tool",
+        "call-1",
+        {},
+        workspace="/tmp",
+        job_id="job-1",
+    )
+
+    assert result.success is True
+    assert result.output == '["one", "two"]'
+
+
 def _never_called_tool(**kwargs: object) -> str:
     raise AssertionError(f"tool should not be called: {kwargs}")
 

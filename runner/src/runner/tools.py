@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import json
+import sys
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -161,22 +163,34 @@ def load_bundle_tools(bundle_path: Path, requested: list[str]) -> dict[str, Call
     if not tools_dir.is_dir():
         return found
 
-    for py_file in sorted(tools_dir.glob("*.py")):
-        if py_file.name.startswith("_"):
-            continue
-        try:
-            module = _load_module(py_file, f"_bundle_tool_{py_file.stem}")
-        except Exception as exc:
-            logger.warning(f"Failed to load bundle tool module {py_file}: {exc}")
-            continue
+    bundle_root = str(bundle_path)
+    inserted = False
+    if bundle_root not in sys.path:
+        sys.path.insert(0, bundle_root)
+        inserted = True
+    try:
+        for py_file in sorted(tools_dir.glob("*.py")):
+            if py_file.name.startswith("_"):
+                continue
+            try:
+                module = _load_module(py_file, f"_bundle_tool_{py_file.stem}")
+            except Exception as exc:
+                logger.warning(f"Failed to load bundle tool module {py_file}: {exc}")
+                continue
 
-        for attr_name in dir(module):
-            attr = getattr(module, attr_name)
-            if callable(attr) and getattr(attr, "__is_tool__", False):
-                name = getattr(attr, "__name__", attr_name)
-                if name in requested_set:
-                    found[name] = attr
-                    logger.debug(f"Loaded bundle tool: {name} from {py_file}")
+            for attr_name in dir(module):
+                attr = getattr(module, attr_name)
+                if callable(attr) and getattr(attr, "__is_tool__", False):
+                    name = getattr(attr, "__name__", attr_name)
+                    if name in requested_set:
+                        found[name] = attr
+                        logger.debug(f"Loaded bundle tool: {name} from {py_file}")
+    finally:
+        if inserted:
+            try:
+                sys.path.remove(bundle_root)
+            except ValueError:
+                pass
 
     return found
 
@@ -293,6 +307,12 @@ class ToolDispatcher:
                     raw = func(**kwargs)
                     if isinstance(raw, ToolResult):
                         result = raw
+                        if not isinstance(result.output, str):
+                            result = ToolResult(
+                                success=result.success,
+                                output=json.dumps(result.output, ensure_ascii=False),
+                                kind=result.kind,
+                            )
                         # Fallback: tools that return ToolResult(success=False) without setting
                         # kind still carry kind="ok" (the dataclass default). Reclassify so
                         # callers and traces always see a meaningful kind on failures.
