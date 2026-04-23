@@ -45,10 +45,8 @@ class Orchestrator:
         self._emitted_task_pending: set[str] = set()
         # job_id → (monotonic exit time, coordinator exit code)
         self._pod_exit_times: dict[str, tuple[float, int]] = {}
-        # bundle_url → BundleObservation config cache
+        # bundle_url or bundle_url@bundle_sha → BundleObservation config cache
         self._bundle_observation_config: dict[str, dict] = {}
-        # bundle_url → roles dict cache (default_entry, default_exit)
-        self._bundle_roles_cache: dict[str, dict[str, str]] = {}
         # Events queued for ControlPlane to emit to Pasloe
         self._pending_emissions: list[tuple[str, dict]] = []
         # Set to True during replay to suppress all Pasloe emissions
@@ -582,11 +580,11 @@ class Orchestrator:
         workspace_repo = data.get("workspace_repo") or bundle_url
         goal = data.get("goal", "")
         role = data.get("role", "worker")
-        # Prefer trigger-supplied exit role; fall back to bundle.yaml roles.default_exit;
-        # last resort is the trigger role (single-role bundles where entry == exit).
+        # Prefer trigger-supplied exit role; otherwise use the trigger role. Bundle
+        # defaults must be supplied by the triggering event, not fetched from a live
+        # branch, so replay remains event-sourced.
         default_exit_role = (
             data.get("default_exit_role")
-            or (bundle_url and self._get_bundle_default_exit(bundle_url))
             or role
         )
 
@@ -934,81 +932,29 @@ class Orchestrator:
         # completion checks must observe this job is now resolved.
         self._check_waiting_specs(completed_job_id=job_id)
 
-    def _get_observation_thresholds(self, bundle_url: str) -> tuple[int, int]:
-        if bundle_url in self._bundle_observation_config:
-            cfg = self._bundle_observation_config[bundle_url]
-            return cfg.get("accumulate", 20), cfg.get("cooldown_seconds", 30 * 60)
-
+    def _get_observation_thresholds(self, bundle_url: str, data: dict | None = None) -> tuple[int, int]:
         default_accumulate = 20
         default_cooldown = 30 * 60
 
-        import urllib.request
-        import yaml
+        bundle_sha = (data or {}).get("bundle_sha") or ""
+        cache_keys = [f"{bundle_url}@{bundle_sha}", bundle_url] if bundle_sha else [bundle_url]
+        obs_cfg = (data or {}).get("observation_config") or {}
+        if isinstance(obs_cfg, dict) and obs_cfg:
+            accumulate = int(obs_cfg.get("accumulate", default_accumulate))
+            cooldown_minutes = int(obs_cfg.get("cooldown_minutes", 30))
+            cfg = {
+                "accumulate": accumulate,
+                "cooldown_seconds": cooldown_minutes * 60,
+            }
+            self._bundle_observation_config[cache_keys[0]] = cfg
+            return cfg["accumulate"], cfg["cooldown_seconds"]
 
-        raw_url = None
-        if bundle_url.startswith("https://github.com/"):
-            parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
-            if len(parts) >= 2:
-                org, repo = parts[0], parts[1]
-                raw_url = f"https://raw.githubusercontent.com/{org}/{repo}/main/bundle.yaml"
+        for key in cache_keys:
+            if key in self._bundle_observation_config:
+                cfg = self._bundle_observation_config[key]
+                return cfg.get("accumulate", default_accumulate), cfg.get("cooldown_seconds", default_cooldown)
 
-        if raw_url:
-            try:
-                req = urllib.request.Request(raw_url)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    raw = yaml.safe_load(resp.read()) or {}
-                obs_cfg = raw.get("observation", {})
-                accumulate = obs_cfg.get("accumulate", default_accumulate)
-                cooldown_minutes = obs_cfg.get("cooldown_minutes", 30)
-                cooldown_seconds = cooldown_minutes * 60
-                self._bundle_observation_config[bundle_url] = {
-                    "accumulate": accumulate,
-                    "cooldown_seconds": cooldown_seconds,
-                }
-                logger.info(
-                    f"Cached observation config for {bundle_url}: "
-                    f"accumulate={accumulate}, cooldown={cooldown_minutes}min"
-                )
-                return accumulate, cooldown_seconds
-            except Exception as exc:
-                logger.warning(f"Could not fetch bundle.yaml from {raw_url}: {exc}")
-
-        self._bundle_observation_config[bundle_url] = {
-            "accumulate": default_accumulate,
-            "cooldown_seconds": default_cooldown,
-        }
         return default_accumulate, default_cooldown
-
-    def _get_bundle_default_exit(self, bundle_url: str) -> str | None:
-        """Return bundle.yaml roles.default_exit for the given bundle, or None on miss."""
-        if bundle_url in self._bundle_roles_cache:
-            return self._bundle_roles_cache[bundle_url].get("default_exit")
-
-        import urllib.request
-        import yaml
-
-        raw_url = None
-        if bundle_url.startswith("https://github.com/"):
-            parts = bundle_url.replace("https://github.com/", "").replace(".git", "").split("/")
-            if len(parts) >= 2:
-                org, repo = parts[0], parts[1]
-                raw_url = f"https://raw.githubusercontent.com/{org}/{repo}/main/bundle.yaml"
-
-        if raw_url:
-            try:
-                req = urllib.request.Request(raw_url)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    raw = yaml.safe_load(resp.read()) or {}
-                roles = raw.get("roles") or {}
-                self._bundle_roles_cache[bundle_url] = {
-                    "default_entry": roles.get("default_entry", ""),
-                    "default_exit": roles.get("default_exit", ""),
-                }
-                return self._bundle_roles_cache[bundle_url].get("default_exit") or None
-            except Exception as exc:
-                logger.warning(f"Could not fetch bundle.yaml roles from {raw_url}: {exc}")
-
-        return None
 
     def _check_observation_threshold(self, data: dict) -> None:
         job_id = data.get("job_id", "")
@@ -1021,7 +967,7 @@ class Orchestrator:
 
         count = self.state.bundle_observations.get(bundle_url, 0)
         last_review = self.state.bundle_last_review.get(bundle_url, 0.0)
-        accumulate_threshold, cooldown_seconds = self._get_observation_thresholds(bundle_url)
+        accumulate_threshold, cooldown_seconds = self._get_observation_thresholds(bundle_url, data)
 
         if count >= accumulate_threshold and time.monotonic() - last_review > cooldown_seconds:
             self._spawn_review_task(bundle_url)

@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 from trenni.orchestrator import Orchestrator
-from trenni.state import apply, TrenniState
+from trenni.state import TaskState, apply, add_job_to_state, TrenniState
 
 
 # ---------------------------------------------------------------------------
@@ -81,5 +81,69 @@ def test_handle_trigger_emits_exit_role_from_event_data() -> None:
     assert etype == "orchestrator.task.created"
     assert data["default_exit_role"] == "verifier"
 
+
+def test_handle_trigger_without_exit_role_uses_role_without_fetching_live_bundle(monkeypatch) -> None:
+    """Trigger handling must not read live bundle.yaml from a moving branch."""
+    import urllib.request
+
+    def fail_fetch(*args, **kwargs):
+        raise AssertionError("trigger handling must not fetch live bundle.yaml")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_fetch)
+    orch = Orchestrator(_settings(), _FakeSupervisor())
+
+    orch._handle_trigger({
+        "id": "evt-trigger",
+        "type": "trigger.manual.received",
+        "data": {
+            "task_id": "t-custom",
+            "goal": "do work",
+            "bundle_url": "https://github.com/example/factorio-bundle.git",
+            "role": "worker",
+        },
+    })
+
+    emissions = orch.drain_emissions()
+    assert emissions[0][1]["default_exit_role"] == "worker"
+
+
+def test_observation_threshold_uses_event_config_snapshot(monkeypatch) -> None:
+    """Observation scheduling config must come from the analyzer event snapshot."""
+    import urllib.request
+
+    def fail_fetch(*args, **kwargs):
+        raise AssertionError("observation threshold must not fetch live bundle.yaml")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_fetch)
+    orch = Orchestrator(_settings(), _FakeSupervisor())
+    bundle_url = "https://github.com/example/factorio-bundle.git"
+    orch.state.tasks["t1"] = TaskState(task_id="t1", goal="g", bundle_url=bundle_url)
+    add_job_to_state(
+        orch.state,
+        job_id="j1",
+        task_id="t1",
+        role="worker",
+        bundle_url=bundle_url,
+        workspace_repo=bundle_url,
+        goal="g",
+    )
+    orch.state.bundle_observations[bundle_url] = 2
+    spawned: list[str] = []
+    monkeypatch.setattr(orch, "_spawn_review_task", lambda url: spawned.append(url))
+
+    orch._check_observation_threshold({
+        "job_id": "j1",
+        "bundle_sha": "abc123",
+        "observation_config": {
+            "accumulate": 2,
+            "cooldown_minutes": 0,
+        },
+    })
+
+    assert spawned == [bundle_url]
+    assert orch._bundle_observation_config[f"{bundle_url}@abc123"] == {
+        "accumulate": 2,
+        "cooldown_seconds": 0,
+    }
 
 

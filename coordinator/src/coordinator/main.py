@@ -802,10 +802,14 @@ def _run_post_success(
             else:
                 payload = result if isinstance(result, dict) else {}
             emitter.emit(EventTypes.COORDINATOR_ANALYZER_RESULT, {
+                **payload,
                 "job_id": cfg.job_id,
                 "name": analyzer_name,
                 "bundle_sha": bundle_sha,
-                **payload,
+                "observation_config": {
+                    "accumulate": bundle_yaml.observation.accumulate,
+                    "cooldown_minutes": bundle_yaml.observation.cooldown_minutes,
+                },
             })
             logger.info(f"[{cfg.job_id}] Analyzer {analyzer_name!r} emitted observation")
 
