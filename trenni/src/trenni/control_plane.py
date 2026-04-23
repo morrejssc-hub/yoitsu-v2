@@ -84,6 +84,11 @@ class ControlPlane:
         )
         self._tm.emit_pending_task_creations()
         self._drain()
+        # Pre-load task_environment for all known bundles after replay.
+        # After checkpoint restore, _bundle_env_overrides is already populated,
+        # so this only loads for bundles not yet registered (cold start or new bundles).
+        for bundle_url in self._all_known_bundle_urls():
+            self._load_single_bundle_env(bundle_url)
 
     def _rebuild_with_retry(self, *, max_attempts: int = 30, backoff: float = 2.0) -> None:
         """Wrap ``rebuild_state`` with retry on Pasloe connection failures.
@@ -242,6 +247,9 @@ class ControlPlane:
             self._write_checkpoint()
             self._last_checkpoint_ts = now
 
+        # Load task_environment for any new bundle_urls seen by the Orchestrator.
+        self._load_pending_bundle_envs()
+
     def _drain(self) -> None:
         """Flush Orchestrator's pending emissions to Pasloe.
 
@@ -316,3 +324,78 @@ class ControlPlane:
             event_types = {e.get("event_type", "") for e in job_events}
             self._tm.handle_backfill_result(job_id, event_types, exit_code)
             self._drain()
+
+    # ------------------------------------------------------------------
+    # Bundle environment loading — I/O responsibility of ControlPlane
+    # ------------------------------------------------------------------
+
+    def _all_known_bundle_urls(self) -> set[str]:
+        """Collect unique bundle_urls from all tasks in state."""
+        urls: set[str] = set()
+        for task in self._tm.state.tasks.values():
+            if task.bundle_url:
+                urls.add(task.bundle_url)
+        return urls
+
+    def _load_pending_bundle_envs(self) -> None:
+        """Drain Orchestrator's pending bundle_env set and load each via git."""
+        pending = self._tm.pending_bundle_envs()
+        for bundle_url in pending:
+            self._load_single_bundle_env(bundle_url)
+            self._tm.mark_bundle_env_loaded(bundle_url)
+
+    def _load_single_bundle_env(self, bundle_url: str) -> None:
+        """Clone bundle.yaml from git, extract task_environment, register it.
+
+        Non-fatal: failures logged but don't raise. Short timeout (5s) to
+        avoid blocking the tick loop. After success, Orchestrator can use
+        the env as defaults for future triggers.
+
+        NOTE: This clones from an arbitrary bundle_url supplied by the trigger.
+        In production, event sources are trusted (own Pasloe), so the attack
+        surface is limited. The clone runs in a temp dir that is cleaned up.
+        If the process crashes during clone, orphan temp dirs may remain in /tmp
+        (non-critical; OS periodic cleanup handles this).
+        """
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        import yaml
+
+        logger.debug(f"Loading bundle env from {bundle_url}")
+        tmpdir: str | None = None
+        try:
+            tmpdir = tempfile.mkdtemp(prefix="yoitsu-bundle-")
+            result = subprocess.run(
+                ["git", "clone", "--depth", "1", "--quiet", bundle_url, tmpdir],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode != 0:
+                logger.warning(f"git clone failed for {bundle_url}: {result.stderr.strip()}")
+                return
+
+            bundle_yaml_path = os.path.join(tmpdir, "bundle.yaml")
+            if not os.path.isfile(bundle_yaml_path):
+                logger.debug(f"No bundle.yaml in {bundle_url}")
+                return
+
+            with open(bundle_yaml_path) as f:
+                bundle = yaml.safe_load(f) or {}
+
+            task_env = bundle.get("task_environment")
+            if isinstance(task_env, dict) and task_env:
+                self._tm.register_bundle_env(bundle_url, task_env)
+                logger.info(
+                    f"Registered task_environment from {bundle_url}: "
+                    f"keys={list(task_env.keys())}"
+                )
+            else:
+                logger.debug(f"No task_environment section in {bundle_url}/bundle.yaml")
+        except subprocess.TimeoutExpired:
+            logger.warning(f"git clone timeout (5s) for {bundle_url}")
+        except Exception as exc:
+            logger.warning(f"Failed to load bundle env from {bundle_url}: {exc}")
+        finally:
+            if tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)

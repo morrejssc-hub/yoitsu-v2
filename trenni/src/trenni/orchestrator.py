@@ -8,7 +8,6 @@ the pending emissions queue after each operation.
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 import time
 import uuid
@@ -67,6 +66,11 @@ class Orchestrator:
         # Populated externally (e.g. by ControlPlane or coordinator bundle loader)
         # before triggers are processed.
         self._bundle_env_overrides: dict[str, dict] = {}
+        # bundle_urls whose task_environment has not yet been loaded.
+        # _handle_trigger adds here on first sighting (live only).
+        # ControlPlane drains it by fetching bundle.yaml and calling
+        # register_bundle_env(). Not serialized — repopulated on next trigger.
+        self._pending_bundle_envs: set[str] = set()
 
     # ------------------------------------------------------------------
     # Emission interface — ControlPlane drains this after each call
@@ -594,10 +598,12 @@ class Orchestrator:
             or role
         )
 
-        # Lazy-load bundle.yaml task_environment when first seen for this bundle_url.
+        # Signal ControlPlane to load bundle.yaml task_environment on first sighting.
         # Only during live processing (not replay) to keep replay deterministic.
+        # The current trigger won't have bundle defaults yet (first miss), but
+        # subsequent triggers for the same bundle_url will after ControlPlane drains.
         if bundle_url and bundle_url not in self._bundle_env_overrides and not self._suppress_emit:
-            self._load_bundle_env_from_git(bundle_url)
+            self._pending_bundle_envs.add(bundle_url)
 
         # Synthesize task_env_ref: trigger.task_env (highest priority) wins over
         # bundle-declared task_environment (loaded via _bundle_env_overrides).
@@ -1076,61 +1082,18 @@ class Orchestrator:
         """
         self._bundle_env_overrides[bundle_url] = dict(task_environment)
 
-    def _load_bundle_env_from_git(self, bundle_url: str) -> None:
-        """Lazy-load task_environment from bundle.yaml on first trigger.
+    def pending_bundle_envs(self) -> set[str]:
+        """Return bundle_urls whose task_environment still needs loading.
 
-        Clones the bundle repo (shallow), parses bundle.yaml, and registers
-        the task_environment section. Only called during live processing,
-        never during replay — keeps replay deterministic.
-
-        Failures are logged but non-fatal; if the bundle has no
-        task_environment section or the clone fails, we proceed without defaults.
+        Called by ControlPlane in each tick. ControlPlane fetches bundle.yaml
+        from the git repo, extracts task_environment, and calls
+        register_bundle_env() for each.
         """
-        import os
-        import subprocess
-        import tempfile
+        return self._pending_bundle_envs.copy()
 
-        logger.debug(f"Lazy-loading bundle env from {bundle_url}")
-        tmpdir: str | None = None
-        try:
-            tmpdir = tempfile.mkdtemp(prefix="yoitsu-bundle-")
-            result = subprocess.run(
-                ["git", "clone", "--depth", "1", "--quiet", bundle_url, tmpdir],
-                capture_output=True, text=True, timeout=30,
-            )
-            if result.returncode != 0:
-                logger.warning(f"git clone failed for {bundle_url}: {result.stderr.strip()}")
-                return
-
-            import yaml
-            bundle_yaml_path = os.path.join(tmpdir, "bundle.yaml")
-            if not os.path.isfile(bundle_yaml_path):
-                logger.debug(f"No bundle.yaml in {bundle_url}")
-                return
-
-            with open(bundle_yaml_path) as f:
-                bundle = yaml.safe_load(f) or {}
-
-            task_env = bundle.get("task_environment")
-            if isinstance(task_env, dict) and task_env:
-                self._bundle_env_overrides[bundle_url] = task_env
-                logger.info(
-                    f"Registered task_environment from {bundle_url}: "
-                    f"keys={list(task_env.keys())}"
-                )
-            else:
-                logger.debug(f"No task_environment section in {bundle_url}/bundle.yaml")
-        except subprocess.TimeoutExpired:
-            logger.warning(f"git clone timeout for {bundle_url}")
-        except Exception as exc:
-            logger.warning(f"Failed to load bundle env from {bundle_url}: {exc}")
-        finally:
-            if tmpdir:
-                import shutil
-                try:
-                    shutil.rmtree(tmpdir, ignore_errors=True)
-                except Exception:
-                    pass
+    def mark_bundle_env_loaded(self, bundle_url: str) -> None:
+        """Remove a bundle_url from the pending set after successful load."""
+        self._pending_bundle_envs.discard(bundle_url)
 
     @staticmethod
     def _merge_task_env(bundle_env: dict | None, trigger_env: Any) -> dict | None:

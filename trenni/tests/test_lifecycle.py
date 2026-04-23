@@ -30,6 +30,7 @@ class _FakeOrchestrator:
         self.launches: int = 0
         self._pending_emissions: list = []
         self._events_seen = 0
+        self._pending_bundle_envs: set[str] = set()
 
     def replay(self, events): pass
     def process_events(self, events): pass
@@ -40,6 +41,9 @@ class _FakeOrchestrator:
     def _requeue_emissions(self, batch): pass
     def pending_backfill_jobs(self, now, window): return []
     def scan_stalled_tasks(self, now, timeout): return []
+    def pending_bundle_envs(self) -> set[str]: return self._pending_bundle_envs.copy()
+    def mark_bundle_env_loaded(self, bundle_url: str) -> None: self._pending_bundle_envs.discard(bundle_url)
+    def register_bundle_env(self, bundle_url: str, task_environment: dict) -> None: pass
 
     def launch_ready_jobs(self):
         self.launches += 1
