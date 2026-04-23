@@ -1,6 +1,6 @@
 # 计划：任务环境指纹入事件
 
-**状态**: Proposal
+**状态**: Implemented
 **日期**: 2026-04-23
 **来源**: `docs/gptpro/` 评估（02-§6, 03-§3, 04 第四阶段）
 **依赖**: `docs/design/artifact-reference-model.md`

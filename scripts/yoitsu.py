@@ -339,7 +339,9 @@ def _load_bundle_task_env(path_or_json: str) -> dict | None:
 
     If the argument looks like a file path (ends with .yaml/.yml or exists
     on disk), treat it as a bundle.yaml path and extract the
-    task_environment section. Otherwise, parse it as a JSON string.
+    task_environment section, converting bundle keys to event-standard
+    keys (save → save_ref, mods → mods_ref, acceptance → acceptance_ref).
+    Otherwise, parse it as a JSON string (already expected in event format).
     """
     import os
     import yaml
@@ -354,7 +356,38 @@ def _load_bundle_task_env(path_or_json: str) -> dict | None:
                 bundle = yaml.safe_load(f) or {}
             env = bundle.get("task_environment")
             if isinstance(env, dict):
-                return env
+                # Convert bundle keys to event-standard keys
+                result: dict = {}
+                save = env.get("save")
+                if isinstance(save, dict):
+                    result["save_ref"] = {
+                        "uri": save.get("uri", ""),
+                        "digest": save.get("digest", ""),
+                        "size": save.get("size", 0),
+                    }
+                mods = env.get("mods")
+                if isinstance(mods, dict):
+                    result["mods_ref"] = mods
+                for key in ("factorio_version", "scenario"):
+                    if env.get(key):
+                        result[key] = env[key]
+                if env.get("map_seed") is not None:
+                    result["map_seed"] = str(env["map_seed"])
+                acceptance = env.get("acceptance")
+                if isinstance(acceptance, dict):
+                    result["acceptance_ref"] = {
+                        "repo": acceptance.get("repo", ""),
+                        "sha": acceptance.get("sha", ""),
+                    }
+                    if acceptance.get("path"):
+                        result["acceptance_ref"]["path"] = acceptance["path"]
+                budget = env.get("budget")
+                if isinstance(budget, dict):
+                    result["budget"] = {
+                        k: v for k, v in budget.items()
+                        if k in ("wall_seconds", "ticks") and v is not None
+                    }
+                return result
         except Exception:
             pass
         return None
