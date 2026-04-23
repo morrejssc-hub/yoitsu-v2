@@ -24,6 +24,21 @@
 - `design/trenni-checkpoint.md`: checkpoint、rebuild、watchdog hook。
 - `design/trenni-host-deploy.md`: Trenni host 部署模型。
 - `design/github-pr-ingress.md`: GitHub PR、webhook ingress、PR resolver 当前边界。
+- `design/artifact-reference-model.md`: `git_ref` / `blob_ref` 二元引用契约，外部内容入事件的最小规范。
+
+## 当前不变量
+
+快速聚合入口，避免讨论被早期草案带偏：
+
+- **事件权威**：Pasloe 事件流是唯一因果真相；外部系统只承载字节，引用必须不可变。见 `design/event-taxonomy.md §0`。
+- **命名**：事件名三段式 `source.type.step`；废弃前缀见 `design/event-taxonomy.md §1` / `§6`。
+- **Task/Job**：只允许 `spawn_job`；task 终态由 `default_exit_role` 决定。见 `design/flat-task-model.md`。
+- **Trenni 分层**：ControlPlane / Orchestrator / Supervisor 边界不合并。见 `design/trenni-layered-architecture.md`。
+- **Pod 模型**：Job = Pod；Coordinator 是 Pod 内唯一动态拉起 container 的角色。见 `design/trenni-pod-runtime.md`。
+- **Observation**：`coordinator.analyzer.*` 属软阶段，不反转 job 终态，路由到 `detail_observations` 表。见 `design/event-taxonomy.md §5`。
+- **Checkpoint**：加速恢复点，不是新的事实源。见 `design/trenni-checkpoint.md`。
+- **基础设施筛子**：改动必须扩大演化空间 / 增强因果归因 / 提高测量可信度三者之一。见 `/CLAUDE.md`。
+- **暂缓项**：根目录 `TODO.md`；不作为当前契约。
 
 ## 报告
 

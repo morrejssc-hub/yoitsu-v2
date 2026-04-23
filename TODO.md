@@ -124,6 +124,86 @@ bundle 是 coordinator 的只读加载物，不再在 finalize 阶段 push。wor
 
 ---
 
+## 9. 演化评测边界 / epoch / audit suite
+
+**动机**
+
+自演化闭环（observation → optimizer → implementer）已跑通 Phase 2，但当前没有机制回答"这次演化真的更好了吗"。需要引入最小版本的 epoch / audit 机制：冻结一次比较周期内使用的 baseline bundle、candidate bundle、evaluator bundle、suite manifest、promotion rule，跑一组固定 audit tasks，记录 keep / promote / reject。
+
+**暂缓原因**
+
+当前还没有跑过一轮完整的 candidate → audit → promote 循环，过早定义 `baseline_bundle_sha` / `evaluator_bundle_sha` / `promotion_rule_version` / `epoch_id` 等契约，会在 `docs/design/` 里再堆一批未经验证的前瞻性术语，违背刚做完 2026-04-23 对齐的精神。先让 observation 跑出长期运行证据，再回头写契约。
+
+先落地的前置动作是 `docs/proposals/2026-04-23-task-environment-fingerprint.md`——没有环境指纹，audit 比较不可重建。
+
+**重新考虑触发**
+
+任意一项：
+
+- 任务环境指纹已落地，两次同配置运行可通过 digest 对比；
+- observation pipeline 稳定连续运行超过一周，有可比较的演化样本；
+- 已手动做过一次 baseline vs candidate 的对比并得出结论，值得沉淀为机制。
+
+**当前如何不被绊倒**
+
+- 不在事件 payload 里散养"疑似 epoch"字段；任何新增 bundle 级字段都走 `artifact-reference-model.md` 的 `git_ref`。
+- 演化尝试的比较，先用手工脚本 + smoke test，不进 Trenni 调度层。
+
+---
+
+## 10. 演化周期事件契约
+
+**动机**
+
+让"本次候选是谁 / 本次基线是谁 / 当前 evaluator / suite / rule / 结论"这件事本身进入事件流，可追溯。
+
+**暂缓原因**
+
+与第 9 项同步——没跑过一轮之前不定义事件名。
+
+**重新考虑触发**
+
+第 9 项 epoch 机制最小版本落地后顺带。
+
+---
+
+## 11. Bundle 演化权限边界
+
+**动机**
+
+bundle 可以改什么 / 在同一 epoch 内不能改什么 / 哪些允许递归优化 / 哪些必须跨 epoch 才生效——当前完全靠约定。
+
+**暂缓原因**
+
+在没有 epoch 概念的情况下谈"epoch 内不能改 X"毫无抓手。先有 epoch（第 9 项），再有权限边界。
+
+**重新考虑触发**
+
+第 9 项 epoch 机制落地后。
+
+---
+
+## 12. Observation 下游价值度量
+
+**动机**
+
+当前 analyzer 被隐式用"触发了多少次优化"评价。正确的度量是：它促成的 commit 是否提高任务表现、是否减少重复失败、是否对一类任务有效。
+
+**暂缓原因**
+
+需要先有可比较的任务运行数据（环境指纹 + audit suite），否则度量分母都不存在。
+
+**重新考虑触发**
+
+任务环境指纹 + 第 9 项 epoch 最小机制到位，且 observation 累积了多轮运行数据。
+
+**当前如何不被绊倒**
+
+- 不把 analyzer 活动量（emit 次数、trigger 次数）作为"observation 工作正常"的判定依据；
+- PR 描述里提到 observation 效果时，至少引用一次具体任务的前后对比，而不是统计次数。
+
+---
+
 ## 8. Git branch + PR 流程硬化
 
 **动机**

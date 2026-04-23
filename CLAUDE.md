@@ -66,3 +66,13 @@ Smoke scripts require a running Pasloe + Trenni. Set `GITHUB_TOKEN` for HTTPS gi
 - `docs/design/` — current design contracts
 - `docs/reports/` — historical alignment reports
 - `redesign.md` — historical draft, not authoritative
+
+## 基础设施改动筛子
+
+新增或修改基础设施层（trenni / pasloe / coordinator / runner 骨架、事件契约、pod runtime）时，改动至少要满足下面三条之一，否则不优先推进：
+
+1. **扩大演化空间**：让 bundle / 语义层能表达之前表达不了的东西。
+2. **增强因果归因**：让事件流更能解释"为什么这次结果是这样"。
+3. **提高测量可信度**：让同一任务前后比较更可重建、更可验证。
+
+语义层（bundle、prompt、role、capability、observation）不受此约束——语义层的变动本身就是演化。

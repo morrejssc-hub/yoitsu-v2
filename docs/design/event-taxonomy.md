@@ -4,6 +4,20 @@
 **日期**: 2026-04-23
 **范围**: 事件命名、payload 归属、Pasloe detail 路由、Trenni / Coordinator / Runner 事件边界
 
+## 0. 事件流的权威边界
+
+事件流是**因果真相**，不要求是**字节载体**。
+
+具体说：
+
+- 所有影响后续决策的事实，必须经由事件流锚定，`Pasloe` 是唯一事实源。
+- 但外部系统（Git 远端、对象存储、GitHub PR、Factorio save 仓库）**可以**承载字节内容；事件通过**不可变引用**（commit sha、内容 digest、固定 URI + 版本号）指回。
+- 外部内容读取 `latest` 不是合法路径——latest 会漂移，漂移会破坏因果重建。
+
+换句话说：**事件流决定"发生了什么"，外部存储只承载"字节是什么"，两者通过不可变引用绑定。**
+
+artifact 的谱系（lineage）来自事件图，而不是外部存储自己的版本图。详见 `docs/design/artifact-reference-model.md`。
+
 ## 1. 命名规则
 
 所有事件必须使用三段式命名：
