@@ -84,3 +84,48 @@ def test_write_final_save_ref_records_artifact(monkeypatch, tmp_path: Path) -> N
     entry = manifest.artifacts["factorio-final-save-job-123.zip"]
     assert entry.s3_uri == ref["uri"]
     assert entry.content_hash == digest
+
+
+def test_lua_console_command_compacts_multiline_script() -> None:
+    mod = _load_factorio_server()
+
+    command = mod._lua_console_command("""
+        local value = 1
+        rcon.print(value)
+    """)
+
+    assert command == "/c local value = 1 rcon.print(value)"
+    assert "\n" not in command
+
+
+def test_finalize_stops_container_after_audit_failure(monkeypatch, tmp_path: Path) -> None:
+    mod = _load_factorio_server()
+    ctx = _ctx(tmp_path)
+    ctx.role = "auditor"
+    stopped: list[str] = []
+    monkeypatch.setattr(mod, "_container_id", "factorio-container")
+    monkeypatch.setattr(
+        mod,
+        "_run_audit_case",
+        lambda ctx: (_ for _ in ()).throw(RuntimeError("acceptance failed")),
+    )
+
+    def stop_container(ctx):
+        stopped.append(ctx.job_id)
+        return mod.EventSpec(
+            type="coordinator.capability.completed",
+            data={"name": "factorio.container_stopped", "job_id": ctx.job_id},
+        )
+
+    monkeypatch.setattr(mod, "_stop_container", stop_container)
+
+    result = mod.finalize(ctx)
+
+    assert result.ok is False
+    assert result.error == "acceptance failed"
+    assert stopped == ["job-123"]
+    assert mod._container_id is None
+    assert [event.data["name"] for event in result.events] == [
+        "factorio.finalize_failed",
+        "factorio.container_stopped",
+    ]
