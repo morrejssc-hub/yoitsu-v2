@@ -91,10 +91,12 @@ def test_lua_console_command_compacts_multiline_script() -> None:
 
     command = mod._lua_console_command("""
         local value = 1
-        rcon.print(value)
+        rcon.print(
+          value
+        )
     """)
 
-    assert command == "/c local value = 1 rcon.print(value)"
+    assert command == "/c local value = 1; rcon.print( value );"
     assert "\n" not in command
 
 
