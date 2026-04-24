@@ -172,6 +172,8 @@ start_services() {
     TRENNI_API_PORT="$trenni_port" \
     TRENNI_COORDINATOR_IMAGE=localhost/yoitsu-v2-coordinator:dev \
     TRENNI_AGENT_IMAGE=localhost/yoitsu-v2-runner:dev \
+    TRENNI_RUNNER_LLM_MODEL="${RUNNER_LLM_MODEL:-qwen-plus}" \
+    TRENNI_RUNNER_LLM_BASE="${OPENAI_BASE_URL:-}" \
     TRENNI_CHECKPOINT_ENABLED=false \
         uv run python -m trenni.main > "$TRENNI_LOG" 2>&1 &
     TRENNI_PID=$!
