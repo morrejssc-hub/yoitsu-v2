@@ -1,6 +1,6 @@
 # 提案：演化评估闸门（Audit Suite + Epoch）
 
-**状态**: 📝 Draft — **v0 tooling 已落地，真实 audit 报告未完成；§4 及之后为目标设计草案，暂不实施**
+**状态**: ✅ v0 smoke 已完成 — **手工 audit 三段链路已跑通并产出真实报告；`bootstrap-base` 生产目标仍未通过；§4 及之后为目标设计草案，暂不实施**
 **日期**: 2026-04-23
 **来源**: `docs/gptpro/03-§1`（演化评测边界文档）
 **依赖**:
@@ -21,6 +21,8 @@ Reviewer 指出 v1 的 contracts/state/runtime 改动与 `TODO.md §9` 的收敛
 - **§4 — §9：目标设计草案**（仅作为方向，**不在当前这一轮实施**，须待 v0 跑过一轮 baseline/candidate 对比并产出报告后才评估是否晋升为正式设计）
 
 进入下一轮实施的前提：v0 产出一份 `docs/reports/audit-YYYY-MM-DD.md`，里面至少有一次 baseline bundle sha 和 candidate bundle sha 在同一 audit case 上的对比结果，以及由此暴露出的"下一步真正需要的机制是什么"。
+
+**2026-04-24 更新**：该前提已在 smoke 级别满足。`bootstrap-base` 真实运行证明当前 bundle 尚不能完成 500 红瓶目标；随后新增较低门槛的 `bootstrap-smoke`，验证固定 save → worker 改图 → fresh final save → auditor 读取 save → report 的 v0 闭环已经可用。过程记录见 `docs/reports/evolution-audit-v0-process-2026-04-24.md`。
 
 ---
 
@@ -269,6 +271,17 @@ GitHub 文档参考：
 - 报告末尾 "Next" 段落基于这次运行**明确提出下一步需要的机制**（事件驱动判定？Trenni 开关？独立 repo？capability 保护？），作为后续是否晋升 §4+ 设计的依据
 
 > §3-v0.6（CODEOWNERS/branch protection）和 §3-v0.7（PR+auto-merge）**不是 v0 验收的硬依赖**——v0 主目的是"跑通对比 + 产出报告"。但如果 v0 报告结论将 audit 升级为 gate，这两条就变成后续 hard prerequisite。
+
+### 3-v0.9 2026-04-24 实际状态
+
+v0 当前按两层结论记录：
+
+- **tooling / plumbing**：已完成。`bundle_ref`、`task_env_ref`、S3 `final_save_ref`、auditor role、`run-audit.sh`、动态 metrics 报告、可重建部署路径都已跑通。
+- **真实运行记录**：已完成。`bootstrap-smoke` 报告为 `docs/reports/audit-2026-04-24-smoke.md`，baseline 与 candidate 均通过，`wooden_chest_count=1`、`must_complete=true`。
+- **生产型 audit 目标**：未完成。`bootstrap-base` 报告为 `docs/reports/audit-2026-04-24.md`，baseline 与 candidate 均完成基础设施链路，但语义指标 `red_science_pack=0`、`must_complete=false`。
+- **本轮暴露的实现缺口**：`case_id` 曾在 Trenni `task_env_ref` 合成时被白名单丢弃，导致 auditor 回退到默认 `bootstrap-base`；`factorio_server` 曾接受旧 save mtime，导致 final save ref 指向未更新的 bootstrap save。二者均已修复并由 smoke audit 验证。
+
+因此，本提案的 v0 状态不再是"真实 audit 报告未完成"，而是"smoke 级 v0 已完成；下一步应在不新增 epoch/gate 机制的前提下逐步抬高 case 难度"。§4+ 仍保持草案状态。
 
 ---
 
