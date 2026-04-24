@@ -96,7 +96,10 @@ def test_lua_console_command_compacts_multiline_script() -> None:
         )
     """)
 
-    assert command == "/c local value = 1; rcon.print( value );"
+    assert command.startswith("/c assert(load(")
+    assert command.endswith("))()")
+    assert "\\n" in command
+    assert "rcon.print" in command
     assert "\n" not in command
 
 
