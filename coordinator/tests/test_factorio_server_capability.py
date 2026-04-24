@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
 from yoitsu_contracts.capability import CapabilityContext
@@ -101,6 +102,22 @@ def test_lua_console_command_compacts_multiline_script() -> None:
     assert "\\n" in command
     assert "rcon.print" in command
     assert "\n" not in command
+
+
+def test_write_server_settings_disables_public_auth(monkeypatch, tmp_path: Path) -> None:
+    mod = _load_factorio_server()
+    data_path = tmp_path / "factorio"
+    (data_path / "config").mkdir(parents=True)
+    monkeypatch.setattr(mod, "FACTORIO_DATA_PATH", data_path)
+
+    mod._write_server_settings()
+
+    settings = json.loads((data_path / "config" / "server-settings.json").read_text())
+    assert settings["visibility"] == {"public": False, "lan": False}
+    assert settings["require_user_verification"] is False
+    assert settings["username"] == ""
+    assert settings["password"] == ""
+    assert settings["token"] == ""
 
 
 def test_finalize_stops_container_after_audit_failure(monkeypatch, tmp_path: Path) -> None:
