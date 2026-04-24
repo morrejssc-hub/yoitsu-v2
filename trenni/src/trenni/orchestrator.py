@@ -1176,7 +1176,7 @@ class Orchestrator:
         # Normalize map_seed to str for consistent comparison.
         if isinstance(trigger_env, dict):
             for key in ("save_ref", "mods_ref", "factorio_version", "scenario",
-                        "map_seed", "acceptance_ref", "budget"):
+                        "map_seed", "acceptance_ref", "budget", "case_id"):
                 if key in trigger_env and trigger_env[key] is not None:
                     if key == "map_seed":
                         result[key] = str(trigger_env[key])

@@ -46,6 +46,7 @@ def test_trigger_task_env_emitted_in_task_created():
                     "size": 1024,
                 },
                 "factorio_version": "1.1.110",
+                "case_id": "bootstrap-smoke",
             },
         },
     }
@@ -58,6 +59,7 @@ def test_trigger_task_env_emitted_in_task_created():
     assert "task_env_ref" in data
     assert data["task_env_ref"]["save_ref"]["uri"] == "s3://yoitsu/saves/baseline.zip"
     assert data["task_env_ref"]["factorio_version"] == "1.1.110"
+    assert data["task_env_ref"]["case_id"] == "bootstrap-smoke"
 
 
 def test_bundle_ref_emitted_and_copied_to_root_job():

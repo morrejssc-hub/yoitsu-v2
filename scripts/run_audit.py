@@ -294,7 +294,7 @@ def _audit_pass(result: dict[str, Any], label: str) -> str:
 def write_markdown_report(result: dict[str, Any], output_path: Path, json_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     rows: list[str] = []
-    metrics_rows: list[str] = []
+    metric_keys: list[str] = []
     for label in ("baseline", "candidate"):
         run = (result.get("runs") or {}).get(label) or {}
         audit = (result.get("audits") or {}).get(label) or {}
@@ -302,6 +302,9 @@ def write_markdown_report(result: dict[str, Any], output_path: Path, json_path: 
         metrics = audit_result.get("metrics") if isinstance(audit_result, dict) else {}
         if not isinstance(metrics, dict):
             metrics = {}
+        for key in sorted(metrics):
+            if key not in metric_keys:
+                metric_keys.append(key)
         rows.append(
             "| {label} | {bundle_sha} | {run_task_id} | {final_save_ref} | "
             "{audit_task_id} | {audit_tree_sha} | {suite_version} | {case_id} | "
@@ -318,13 +321,28 @@ def write_markdown_report(result: dict[str, Any], output_path: Path, json_path: 
                 passed=_audit_pass(result, label),
             )
         )
+
+    metrics_rows: list[str] = []
+    for label in ("baseline", "candidate"):
+        run = (result.get("runs") or {}).get(label) or {}
+        audit = (result.get("audits") or {}).get(label) or {}
+        audit_result = audit.get("audit_result") if isinstance(audit.get("audit_result"), dict) else {}
+        metrics = audit_result.get("metrics") if isinstance(audit_result, dict) else {}
+        if not isinstance(metrics, dict):
+            metrics = {}
+        metric_values = " | ".join(str(metrics.get(key, "")) for key in metric_keys)
+        metric_suffix = f" | {metric_values}" if metric_values else ""
         metrics_rows.append(
-            "| {bundle_sha} | {red_science_pack} | {must_complete} |".format(
+            "| {bundle_sha}{metric_suffix} |".format(
                 bundle_sha=run.get("bundle_sha") or "",
-                red_science_pack=metrics.get("red_science_pack", ""),
-                must_complete=metrics.get("must_complete", ""),
+                metric_suffix=metric_suffix,
             )
         )
+    metrics_header = "| bundle_sha |"
+    metrics_divider = "|---|"
+    if metric_keys:
+        metrics_header = f"| bundle_sha | {' | '.join(metric_keys)} |"
+        metrics_divider = f"|---|{'|'.join('---' for _ in metric_keys)}|"
 
     output_path.write_text(
         "\n".join([
@@ -336,8 +354,8 @@ def write_markdown_report(result: dict[str, Any], output_path: Path, json_path: 
             *rows,
             "",
             "## Metrics Detail",
-            "| bundle_sha | red_science_pack | must_complete |",
-            "|---|---:|---|",
+            metrics_header,
+            metrics_divider,
             *metrics_rows,
             "",
             "## Observations",
@@ -360,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--suite", default="factorio-bundle/audit/suite.yaml")
     parser.add_argument("--pasloe-url", default="http://127.0.0.1:8080")
     parser.add_argument("--output-dir", default="docs/reports")
+    parser.add_argument("--report-id", help="Report id suffix; defaults to today's YYYY-MM-DD")
     parser.add_argument("--timeout-seconds", type=int, default=7200)
     parser.add_argument("--poll-seconds", type=float, default=10.0)
     args = parser.parse_args(argv)
@@ -409,12 +428,12 @@ def main(argv: list[str] | None = None) -> int:
             poll_seconds=args.poll_seconds,
         )
 
-    today = dt.date.today().isoformat()
-    report_dir = Path(args.output_dir) / f"audit-{today}"
+    report_id = args.report_id or dt.date.today().isoformat()
+    report_dir = Path(args.output_dir) / f"audit-{report_id}"
     report_dir.mkdir(parents=True, exist_ok=True)
     output_path = report_dir / f"{args.case}.json"
     output_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    markdown_path = Path(args.output_dir) / f"audit-{today}.md"
+    markdown_path = Path(args.output_dir) / f"audit-{report_id}.md"
     write_markdown_report(result, markdown_path, output_path.relative_to(Path(args.output_dir)))
     print(f"wrote {output_path}")
     print(f"wrote {markdown_path}")

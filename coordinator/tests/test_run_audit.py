@@ -194,3 +194,94 @@ def test_run_phase_preserves_failed_job_bundle_sha(monkeypatch) -> None:
         "stage": "finalize",
         "error": "Capability failed: timed out",
     }
+
+
+def test_main_honors_report_id(monkeypatch, tmp_path: Path) -> None:
+    mod = _load_run_audit()
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        """
+version: 0
+cases:
+  - id: bootstrap-smoke
+    goal: run
+    task_env_ref: {}
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(mod, "Pasloe", lambda url: object())
+    monkeypatch.setattr(mod, "current_tree_sha", lambda path, ref: "audit-tree")
+    monkeypatch.setattr(
+        mod,
+        "run_phase",
+        lambda client, *, label, **kwargs: {
+            "label": label,
+            "task_id": f"run-{label}",
+            "job_id": f"job-{label}",
+            "terminal_state": "completed",
+            "bundle_sha": "abc123",
+            "expected_bundle_sha": "abc123",
+            "final_save_ref": None,
+            "status": "infra_invalid",
+        },
+    )
+
+    rc = mod.main([
+        "--baseline-ref", "https://github.com/org/bundle.git@abc123",
+        "--candidate-ref", "https://github.com/org/bundle.git@abc123",
+        "--audit-ref", "https://github.com/org/bundle.git@abc123",
+        "--case", "bootstrap-smoke",
+        "--suite", str(suite),
+        "--output-dir", str(tmp_path / "reports"),
+        "--report-id", "2026-04-24-smoke",
+    ])
+
+    assert rc == 1
+    assert (tmp_path / "reports" / "audit-2026-04-24-smoke.md").exists()
+    assert (tmp_path / "reports" / "audit-2026-04-24-smoke" / "bootstrap-smoke.json").exists()
+
+
+def test_markdown_report_uses_dynamic_metric_columns(tmp_path: Path) -> None:
+    mod = _load_run_audit()
+    output = tmp_path / "audit-smoke.md"
+
+    mod.write_markdown_report(
+        {
+            "case_id": "bootstrap-smoke",
+            "suite_version": 0,
+            "audit_tree_sha": "tree",
+            "runs": {
+                "baseline": {"bundle_sha": "abc", "task_id": "run-b", "final_save_ref": {"uri": "s3://x"}},
+                "candidate": {"bundle_sha": "def", "task_id": "run-c", "final_save_ref": {"uri": "s3://y"}},
+            },
+            "audits": {
+                "baseline": {
+                    "task_id": "audit-b",
+                    "status": "ok",
+                    "audit_result": {
+                        "metrics": {
+                            "wooden_chest_count": 1,
+                            "must_complete": True,
+                        }
+                    },
+                },
+                "candidate": {
+                    "task_id": "audit-c",
+                    "status": "ok",
+                    "audit_result": {
+                        "metrics": {
+                            "wooden_chest_count": 1,
+                            "must_complete": True,
+                        }
+                    },
+                },
+            },
+        },
+        output,
+        Path("audit-smoke/bootstrap-smoke.json"),
+    )
+
+    text = output.read_text()
+    assert "| bundle_sha | must_complete | wooden_chest_count |" in text
+    assert "| abc | True | 1 |" in text

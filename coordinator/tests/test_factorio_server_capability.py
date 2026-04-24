@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 from yoitsu_contracts.capability import CapabilityContext
 from yoitsu_contracts.artifacts import load_artifacts_yaml
 
@@ -118,6 +120,22 @@ def test_write_server_settings_disables_public_auth(monkeypatch, tmp_path: Path)
     assert settings["username"] == ""
     assert settings["password"] == ""
     assert settings["token"] == ""
+
+
+def test_wait_for_latest_save_rejects_stale_save(monkeypatch, tmp_path: Path) -> None:
+    mod = _load_factorio_server()
+    saves = tmp_path / "saves"
+    saves.mkdir()
+    stale = saves / "bootstrap.zip"
+    stale.write_bytes(b"old-save")
+    after_mtime = stale.stat().st_mtime
+    ticks = iter([0.0, 0.0, 2.0])
+    monkeypatch.setattr(mod, "FACTORIO_SAVES_PATH", saves)
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(TimeoutError, match="No Factorio save newer"):
+        mod._wait_for_latest_save(after_mtime=after_mtime, timeout=1.0)
 
 
 def test_finalize_stops_container_after_audit_failure(monkeypatch, tmp_path: Path) -> None:
