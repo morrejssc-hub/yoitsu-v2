@@ -123,6 +123,50 @@ def test_execute_reclassifies_failed_toolresult_without_kind(monkeypatch: pytest
     assert emitted[-1][1]["kind"] == "runtime_error"
 
 
+def test_execute_redacts_secret_tool_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_tool() -> str:
+        return (
+            "OPENAI_API_KEY=sk-test-secret-value-1234567890\n"
+            "GIT_TOKEN=ghp_testsecretvalue1234567890\n"
+            "visible=value\n"
+        )
+
+    fake_tool.__tool_schema__ = {
+        "type": "function",
+        "function": {
+            "name": "fake_tool",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    }
+
+    emitted: list[tuple[str, dict]] = []
+    emitter = TraceEmitter(PasloeConfig(url="", source_id="test"))
+    monkeypatch.setattr(
+        emitter._client,
+        "append_event",
+        lambda event_type, data: emitted.append((event_type, data)),
+    )
+    dispatcher = ToolDispatcher({"fake_tool": fake_tool}, emitter=emitter)
+
+    result = dispatcher.execute(
+        "fake_tool",
+        "call-1",
+        {},
+        workspace="/tmp",
+        job_id="job-1",
+    )
+
+    assert "sk-test-secret" not in result.output
+    assert "ghp_testsecret" not in result.output
+    assert "OPENAI_API_KEY=[redacted]" in result.output
+    assert "GIT_TOKEN=[redacted]" in result.output
+    assert "visible=value" in result.output
+    assert emitted[-1][1]["output_preview"] == result.output[:512]
+
+
 def test_execute_serializes_non_string_toolresult_output() -> None:
     def fake_tool() -> ToolResult:
         return ToolResult(success=True, output=["one", "two"])  # type: ignore[arg-type]

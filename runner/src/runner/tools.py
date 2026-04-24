@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
+import re
 import sys
 import subprocess
 import time
@@ -19,6 +20,23 @@ from typing import Callable, Literal
 
 from loguru import logger
 
+
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"\b([A-Za-z0-9_]*(?:API_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIAL)[A-Za-z0-9_]*)=([^\s]+)",
+    re.IGNORECASE,
+)
+_SECRET_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b",
+)
+
+
+def _redact_secrets(text: str) -> str:
+    text = _SECRET_ASSIGNMENT_RE.sub(r"\1=[redacted]", text)
+    return _SECRET_TOKEN_RE.sub("[redacted]", text)
+
+
+def _preview(value: object, limit: int) -> str:
+    return _redact_secrets(str(value))[:limit]
 
 
 @dataclass
@@ -286,7 +304,7 @@ class ToolDispatcher:
             emitter.emit_event("agent.tool.called", job_id=job_id, data={
                 "tool_name": name,
                 "call_id": call_id,
-                "arguments_preview": str(args)[:256],
+                "arguments_preview": _preview(args, 256),
             })
 
         duration_ms = 0
@@ -327,6 +345,10 @@ class ToolDispatcher:
                 except Exception as exc:
                     result = ToolResult(success=False, output=f"[runtime_error] Tool error: {exc}", kind="runtime_error")
                 duration_ms = (time.monotonic_ns() - start_ns) // 1_000_000
+
+        redacted_output = _redact_secrets(result.output)
+        if redacted_output != result.output:
+            result = ToolResult(success=result.success, output=redacted_output, kind=result.kind)
 
         if emitter:
             emitter.emit_event("agent.tool.result", job_id=job_id, data={
