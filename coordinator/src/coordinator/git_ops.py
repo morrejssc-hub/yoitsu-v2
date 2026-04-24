@@ -40,6 +40,35 @@ def git_clone(url: str, dest: str, *, branch: str = "main") -> Path:
     return dest_path
 
 
+def git_checkout_ref(repo_path: Path, ref: str) -> None:
+    """Checkout a specific immutable ref after clone.
+
+    The checkout is detached so jobs are anchored to the supplied commit/ref
+    instead of whatever the remote's default branch points at later.
+    """
+    if not ref:
+        return
+    candidates = [ref]
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", ref) and not ref.startswith("origin/"):
+        candidates.append(f"origin/{ref}")
+
+    errors: list[str] = []
+    for candidate in candidates:
+        try:
+            subprocess.run(
+                ["git", "checkout", "--detach", candidate],
+                cwd=repo_path,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            logger.info(f"Checked out bundle ref {ref!r} in {repo_path}")
+            return
+        except subprocess.CalledProcessError as exc:
+            errors.append(exc.stderr.strip() or exc.stdout.strip() or str(exc))
+    raise RuntimeError(f"Failed to checkout ref {ref!r}: {'; '.join(errors)}")
+
+
 def git_push(
     repo_path: Path,
     remote_url: str,

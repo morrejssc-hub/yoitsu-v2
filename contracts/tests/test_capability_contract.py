@@ -48,9 +48,11 @@ class TestCapabilityContext:
             bundle_repo="https://bundle.git",
             workspace_repo="https://target.git",
             bundle_sha="abc123",
+            task_env_ref={"scenario": "freeplay"},
         )
         assert ctx.task_id == "t1"
         assert ctx.bundle_sha == "abc123"
+        assert ctx.task_env_ref == {"scenario": "freeplay"}
 
 
 # ===========================================================================

@@ -42,7 +42,7 @@ from coordinator.capability import (
     run_capability_setup,
 )
 from coordinator.emit import CoordinatorEmitter
-from coordinator.git_ops import git_clone, read_head_sha
+from coordinator.git_ops import git_checkout_ref, git_clone, read_head_sha
 from coordinator.s3_ops import build_s3_client_from_env
 from coordinator.socket_server import accept_agent_result, bind_socket
 from coordinator.trenni_client import TrenniContainerClient
@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
 class CoordinatorConfig(BaseSettings):
     bundle_repo: str
+    bundle_ref: str = Field(default="", validation_alias=AliasChoices("BUNDLE_REF", "bundle_ref"))
     workspace_repo: str
     job_id: str
     task_id: str = ""
@@ -80,6 +81,7 @@ class CoordinatorConfig(BaseSettings):
 
     agent_image: str = "localhost/yoitsu-v2-runner:dev"
     job_timeout_seconds: int = 28800
+    task_env_ref: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("TASK_ENV_REF", "task_env_ref"))
 
     # Git identity
     git_user_name: str = "Yoitsu Agent"
@@ -310,6 +312,8 @@ def _stage_prepare(
 
     # Clone bundle (coordinator owns bundle lifecycle)
     git_clone(cfg.bundle_repo, str(bundle_path), branch="main")
+    if getattr(cfg, "bundle_ref", ""):
+        git_checkout_ref(bundle_path, cfg.bundle_ref)
 
     # Ensure target volume exists (git capability will clone if declared)
     workspace_path.mkdir(parents=True, exist_ok=True)
@@ -351,6 +355,7 @@ def _stage_prepare(
             bundle_repo=cfg.bundle_repo,
             workspace_repo=cfg.workspace_repo,
             bundle_sha=bundle_sha,
+            task_env_ref=getattr(cfg, "task_env_ref", None),
         )
         try:
             events = run_capability_setup(caps, cap_ctx)
@@ -444,6 +449,7 @@ def _stage_finalize(
             bundle_repo=cfg.bundle_repo,
             workspace_repo=cfg.workspace_repo,
             bundle_sha=prepare_result.bundle_sha,
+            task_env_ref=getattr(cfg, "task_env_ref", None),
             agent_result=result,
         )
         emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "capabilities"})
@@ -472,7 +478,7 @@ def _stage_finalize(
                     local, entry.s3_uri, expected_hash=entry.content_hash
                 )
             except Exception as exc:
-                logger.warning(f"S3 upload failed for {name!r}: {exc}")
+                raise RuntimeError(f"S3 upload failed for {name!r}: {exc}") from exc
 
     # Bundle is read-only — workspace push is a capability concern (see factorio-bundle/capabilities/git.py)
 
@@ -657,7 +663,13 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
         "ROLE": cfg.role,
         "GOAL": cfg.goal,
         "PASLOE_URL": cfg.pasloe_url,
+        "BUNDLE_REF": getattr(cfg, "bundle_ref", ""),
+        "BUNDLE_SHA": bundle_sha,
     }
+    task_env_ref = getattr(cfg, "task_env_ref", None)
+    if task_env_ref:
+        import json
+        env["TASK_ENV_REF"] = json.dumps(task_env_ref, sort_keys=True)
     # Pass through API key and model config
     env["RUNNER_LLM_MODEL"] = cfg.llm_model
     if cfg.llm_base:

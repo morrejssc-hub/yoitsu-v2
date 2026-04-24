@@ -31,6 +31,7 @@ _GITHUB_PR_URL_PATTERNS = (
     re.compile(r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/(?P<number>\d+)(?:/.*)?$"),
     re.compile(r"^https://api\.github\.com/repos/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pulls/(?P<number>\d+)(?:/.*)?$"),
 )
+_BUNDLE_ENV_REF_SEP = "\x1f"
 
 
 class Orchestrator:
@@ -62,7 +63,7 @@ class Orchestrator:
         self._pending_job_specs: dict[str, dict] = {}
         # PR URL → owning job_id for ingress webhook routing.
         self._pr_url_index: dict[str, str] = {}
-        # bundle_url → pre-loaded task_environment dict from bundle.yaml.
+        # bundle_url or bundle_url@bundle_ref → pre-loaded task_environment dict from bundle.yaml.
         # Populated externally (e.g. by ControlPlane or coordinator bundle loader)
         # before triggers are processed.
         self._bundle_env_overrides: dict[str, dict] = {}
@@ -464,8 +465,10 @@ class Orchestrator:
             task_id=task_id,
             role=role,
             bundle_url=task.bundle_url,
+            bundle_ref=task.bundle_ref,
             workspace_repo=task.bundle_url,
             goal=task.goal,
+            task_env_ref=task.task_env_ref,
         )
 
     # ------------------------------------------------------------------
@@ -587,6 +590,7 @@ class Orchestrator:
         if not task_id:
             task_id = self._stable_id("task", "trigger", event_id, data.get("goal", ""))
         bundle_url = data.get("bundle_url", "")
+        bundle_ref = data.get("bundle_ref") or data.get("bundle_sha") or ""
         workspace_repo = data.get("workspace_repo") or bundle_url
         goal = data.get("goal", "")
         role = data.get("role", "worker")
@@ -602,13 +606,14 @@ class Orchestrator:
         # Only during live processing (not replay) to keep replay deterministic.
         # The current trigger won't have bundle defaults yet (first miss), but
         # subsequent triggers for the same bundle_url will after ControlPlane drains.
-        if bundle_url and bundle_url not in self._bundle_env_overrides and not self._suppress_emit:
-            self._pending_bundle_envs.add(bundle_url)
+        bundle_env_key = self._bundle_env_key(bundle_url, bundle_ref)
+        if bundle_url and bundle_env_key not in self._bundle_env_overrides and not self._suppress_emit:
+            self._pending_bundle_envs.add(bundle_env_key)
 
         # Synthesize task_env_ref: trigger.task_env (highest priority) wins over
         # bundle-declared task_environment (loaded via _bundle_env_overrides).
         trigger_env = data.get("task_env")
-        bundle_env = self._bundle_env_overrides.get(bundle_url)
+        bundle_env = self._bundle_env_overrides.get(bundle_env_key)
         task_env_ref = self._merge_task_env(bundle_env, trigger_env)
 
         if task_id not in self._emitted_task_events:
@@ -617,10 +622,13 @@ class Orchestrator:
             if task_id not in self.state.tasks:
                 self.state.tasks[task_id] = TaskState(
                     task_id=task_id, goal=goal, bundle_url=bundle_url,
+                    bundle_ref=bundle_ref,
                     default_exit_role=default_exit_role,
                     task_env_ref=task_env_ref if task_env_ref else None,
                 )
             task = self.state.tasks[task_id]
+            if bundle_ref and not task.bundle_ref:
+                task.bundle_ref = bundle_ref
             # apply() creates task with task_env_ref=None; synthesize from
             # bundle + trigger now so the emitted event and task state agree.
             if task_env_ref and not task.task_env_ref:
@@ -632,6 +640,8 @@ class Orchestrator:
                 "trigger": "manual",
                 "default_exit_role": task.default_exit_role,
             }
+            if bundle_ref:
+                emit_data["bundle_ref"] = bundle_ref
             if task_env_ref:
                 emit_data["task_env_ref"] = task_env_ref
             self._emit("orchestrator.task.created", emit_data)
@@ -648,8 +658,10 @@ class Orchestrator:
             task_id=task_id,
             role=role,
             bundle_url=bundle_url,
+            bundle_ref=bundle_ref,
             workspace_repo=workspace_repo,
             goal=goal,
+            task_env_ref=self.state.tasks[task_id].task_env_ref,
         )
         logger.info(f"Created Job {job_id[:8]} for Task {task_id[:8]} role={role!r}")
 
@@ -683,7 +695,9 @@ class Orchestrator:
 
         task_id = parent_job.task_id
         bundle_url = parent_job.bundle_url
+        bundle_ref = parent_job.bundle_ref
         workspace_repo = parent_job.workspace_repo
+        task_env_ref = parent_job.task_env_ref
 
         # First pass: compute all job_ids in this batch so we can resolve 'after' refs.
         # event_id is included in the seed so a second agent.job.requested from the same
@@ -728,10 +742,12 @@ class Orchestrator:
                     task_id=task_id,
                     role=role,
                     bundle_url=bundle_url,
+                    bundle_ref=bundle_ref,
                     workspace_repo=workspace_repo,
                     goal=goal,
                     after=resolved_after,
                     condition=condition,
+                    task_env_ref=task_env_ref,
                 )
                 if existing is None:
                     self._emit("supervisor.job.queued", {
@@ -755,7 +771,9 @@ class Orchestrator:
                     "task_id": task_id,
                     "goal": goal,
                     "bundle_url": bundle_url,
+                    "bundle_ref": bundle_ref,
                     "workspace_repo": workspace_repo,
+                    "task_env_ref": task_env_ref,
                 }
                 # Create the JobState in "waiting" status so the task sees it
                 existing = self.state.jobs.get(job_id)
@@ -766,10 +784,12 @@ class Orchestrator:
                         task_id=task_id,
                         role=role,
                         bundle_url=bundle_url,
+                        bundle_ref=bundle_ref,
                         workspace_repo=workspace_repo,
                         goal=goal,
                         after=resolved_after,
                         condition=condition,
+                        task_env_ref=task_env_ref,
                     )
                     job.status = "waiting"
                 logger.info(
@@ -1074,13 +1094,13 @@ class Orchestrator:
                 f"Image {image!r} is not in the bundle's allowed_images list"
             )
 
-    def register_bundle_env(self, bundle_url: str, task_environment: dict) -> None:
+    def register_bundle_env(self, bundle_url: str, task_environment: dict, bundle_ref: str = "") -> None:
         """Register a bundle's task_environment section for later task_env_ref synthesis.
 
         Called during bundle pre-load (before triggers arrive). The stored env
         serves as the default when a trigger does not supply its own task_env.
         """
-        self._bundle_env_overrides[bundle_url] = dict(task_environment)
+        self._bundle_env_overrides[self._bundle_env_key(bundle_url, bundle_ref)] = dict(task_environment)
 
     def pending_bundle_envs(self) -> set[str]:
         """Return bundle_urls whose task_environment still needs loading.
@@ -1091,9 +1111,21 @@ class Orchestrator:
         """
         return self._pending_bundle_envs.copy()
 
-    def mark_bundle_env_loaded(self, bundle_url: str) -> None:
+    def mark_bundle_env_loaded(self, bundle_url: str, bundle_ref: str = "") -> None:
         """Remove a bundle_url from the pending set after successful load."""
-        self._pending_bundle_envs.discard(bundle_url)
+        self._pending_bundle_envs.discard(self._bundle_env_key(bundle_url, bundle_ref))
+
+    @staticmethod
+    def _bundle_env_key(bundle_url: str, bundle_ref: str = "") -> str:
+        return f"{bundle_url}{_BUNDLE_ENV_REF_SEP}{bundle_ref}" if bundle_ref else bundle_url
+
+    @staticmethod
+    def split_bundle_env_key(key: str) -> tuple[str, str]:
+        """Split the ControlPlane bundle-env queue key into url/ref parts."""
+        if _BUNDLE_ENV_REF_SEP not in key:
+            return key, ""
+        bundle_url, bundle_ref = key.rsplit(_BUNDLE_ENV_REF_SEP, 1)
+        return bundle_url, bundle_ref
 
     @staticmethod
     def _merge_task_env(bundle_env: dict | None, trigger_env: Any) -> dict | None:

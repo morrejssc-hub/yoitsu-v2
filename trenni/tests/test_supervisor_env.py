@@ -4,6 +4,8 @@ Uses FakeRuntime instead of monkeypatching the old _run() helper,
 which no longer exists in the refactored Supervisor.
 """
 
+import json
+
 from trenni.supervisor import Supervisor
 from trenni.state import JobState
 from fake_runtime import FakeRuntime
@@ -41,6 +43,36 @@ def test_coordinator_env_uses_job_workspace_repo() -> None:
 
     assert env["BUNDLE_REPO"] == "git@example.com/bundle.git"
     assert env["WORKSPACE_REPO"] == "git@example.com/target.git"
+
+
+def test_coordinator_env_includes_bundle_ref_and_task_env_ref() -> None:
+    manager = _make_manager()
+    job = _make_job()
+    job.bundle_ref = "abc123"
+    job.task_env_ref = {"save_ref": {"uri": "s3://yoitsu/save.zip", "digest": "sha256:x", "size": 1}}
+
+    env = manager._coordinator_env(job)
+
+    assert env["BUNDLE_REF"] == "abc123"
+    assert json.loads(env["TASK_ENV_REF"]) == job.task_env_ref
+
+
+def test_coordinator_env_passes_s3_settings(monkeypatch) -> None:
+    monkeypatch.setenv("S3_ENDPOINT", "https://s3.test")
+    monkeypatch.setenv("S3_ACCESS_KEY", "access")
+    monkeypatch.setenv("S3_SECRET_KEY", "secret")
+    monkeypatch.setenv("S3_BUCKET", "yoitsu")
+    monkeypatch.setenv("S3_REGION", "us-west-2")
+    manager = _make_manager()
+    job = _make_job()
+
+    env = manager._coordinator_env(job)
+
+    assert env["S3_ENDPOINT"] == "https://s3.test"
+    assert env["S3_ACCESS_KEY"] == "access"
+    assert env["S3_SECRET_KEY"] == "secret"
+    assert env["S3_BUCKET"] == "yoitsu"
+    assert env["S3_REGION"] == "us-west-2"
 
 
 def test_coordinator_env_includes_pod_token_after_create_pod() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from urllib.parse import urlparse
 
 from loguru import logger
 
@@ -32,7 +33,7 @@ class S3Client:
 
     def download(self, s3_uri: str, local_path: Path, *, expected_hash: str = "") -> None:
         """Download from s3://bucket/key URI to local_path. Verifies hash if provided."""
-        key = _uri_to_key(s3_uri)
+        key = _uri_to_key(s3_uri, bucket=self._bucket)
         local_path.parent.mkdir(parents=True, exist_ok=True)
         logger.info(f"S3 download: {s3_uri} → {local_path}")
         self._s3.download_file(self._bucket, key, str(local_path))
@@ -55,7 +56,7 @@ class S3Client:
                     f"Hash mismatch before upload for {local_path.name}: "
                     f"expected {expected_hash}, got sha256:{actual}"
                 )
-        key = _uri_to_key(s3_uri)
+        key = _uri_to_key(s3_uri, bucket=self._bucket)
         logger.info(f"S3 upload: {local_path} → {s3_uri}")
         self._s3.upload_file(str(local_path), self._bucket, key)
 
@@ -71,14 +72,27 @@ def build_s3_client_from_env() -> S3Client | None:
         access_key=os.environ.get("S3_ACCESS_KEY", ""),
         secret_key=os.environ.get("S3_SECRET_KEY", ""),
         bucket=os.environ.get("S3_BUCKET", "yoitsu-artifacts"),
+        region=os.environ.get("S3_REGION", "us-east-1"),
     )
 
 
-def _uri_to_key(s3_uri: str) -> str:
-    """Extract the object key from an s3://bucket/key URI."""
+def _uri_to_key(s3_uri: str, *, bucket: str = "") -> str:
+    """Extract the object key from an s3://bucket/key URI.
+
+    When a full S3 URI is supplied, the bucket must match the configured
+    S3_BUCKET. This avoids silently writing audit artifacts into the wrong
+    namespace when a bundle supplies an inconsistent BlobRef.
+    """
     if s3_uri.startswith("s3://"):
-        parts = s3_uri[5:].split("/", 1)
-        return parts[1] if len(parts) > 1 else ""
+        parsed = urlparse(s3_uri)
+        if bucket and parsed.netloc != bucket:
+            raise ValueError(
+                f"S3 URI bucket mismatch: expected {bucket!r}, got {parsed.netloc!r}"
+            )
+        key = parsed.path.lstrip("/")
+        if not key:
+            raise ValueError(f"S3 URI must include an object key: {s3_uri!r}")
+        return key
     return s3_uri
 
 

@@ -232,6 +232,13 @@ def _run_agent_loop(
     - Other finish_reason (length, content_filter, etc.): terminate with summary
     - IterationLimitReached: partial completion
     """
+    if system_prompt == "__YOITSU_NOOP__":
+        return {
+            "summary": "No-op role completed.",
+            "status": "complete",
+            "messages": [],
+        }
+
     messages: list[dict] = [{"role": "user", "content": task_content}]
     system_messages = [{"role": "system", "content": system_prompt}]
 

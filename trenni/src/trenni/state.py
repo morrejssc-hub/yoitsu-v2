@@ -21,6 +21,7 @@ class JobState:
     bundle_url: str
     workspace_repo: str
     goal: str
+    bundle_ref: str = ""
     pod_id: str | None = None
     status: Literal["pending", "active", "completed", "failed", "indeterminate", "waiting", "rejected"] = "pending"
     cause: str | None = None   # "supervisor" | "finalize" | "agent"
@@ -38,6 +39,9 @@ class JobState:
     _queued_at: float = 0.0
     # Track which terminal events have arrived (for 3-layer synthesis)
     _seen_events: set[str] = field(default_factory=set, repr=False)
+    # Task-scoped environment ref copied onto jobs for Supervisor/Coordinator launch.
+    # None for legacy tasks.
+    task_env_ref: dict | None = None
     # Wall-clock timestamp when the job status was last changed (for exit-role ordering)
     _ts_changed: float = 0.0
 
@@ -47,6 +51,7 @@ class TaskState:
     task_id: str
     goal: str
     bundle_url: str
+    bundle_ref: str = ""
     # Per §2.6: 'pending' is an active sub-state (not terminal).
     # - 'pending' as initial state: task created but not yet active
     # - 'pending' after exit job failed: task stopped scheduling but not finalized
@@ -118,11 +123,13 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
         case "trigger.manual.received" | "trigger.external.received":
             task_id = data.get("task_id", "")
             task_env_ref = data.get("task_env_ref")
+            bundle_ref = data.get("bundle_ref") or data.get("bundle_sha") or ""
             if task_id and task_id not in state.tasks:
                 state.tasks[task_id] = TaskState(
                     task_id=task_id,
                     goal=data.get("goal", ""),
                     bundle_url=data.get("bundle_url", ""),
+                    bundle_ref=bundle_ref,
                     default_exit_role=data.get("default_exit_role") or data.get("role", "worker"),
                     task_env_ref=task_env_ref if isinstance(task_env_ref, dict) and task_env_ref else None,
                 )
@@ -130,11 +137,13 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
         case "orchestrator.task.created":
             task_id = data.get("task_id", "")
             task_env_ref = data.get("task_env_ref")
+            bundle_ref = data.get("bundle_ref") or data.get("bundle_sha") or ""
             if task_id and task_id not in state.tasks:
                 state.tasks[task_id] = TaskState(
                     task_id=task_id,
                     goal=data.get("goal", ""),
                     bundle_url=data.get("bundle", "") or data.get("bundle_url", ""),
+                    bundle_ref=bundle_ref,
                     default_exit_role=data.get("default_exit_role", "worker"),
                     task_env_ref=task_env_ref if isinstance(task_env_ref, dict) and task_env_ref else None,
                 )
@@ -143,6 +152,8 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 exit_role = data.get("default_exit_role")
                 if exit_role:
                     state.tasks[task_id].default_exit_role = exit_role
+                if bundle_ref and not state.tasks[task_id].bundle_ref:
+                    state.tasks[task_id].bundle_ref = bundle_ref
                 # Update task_env_ref if provided (trigger override wins)
                 if isinstance(task_env_ref, dict) and task_env_ref:
                     state.tasks[task_id].task_env_ref = task_env_ref
@@ -461,6 +472,10 @@ def _ensure_job(
         )
         if job_id not in task.jobs:
             task.jobs.append(job_id)
+        if task.bundle_ref and not job.bundle_ref:
+            job.bundle_ref = task.bundle_ref
+        if task.task_env_ref and not job.task_env_ref:
+            job.task_env_ref = task.task_env_ref
     return job
 
 
@@ -473,8 +488,10 @@ def add_job_to_state(
     bundle_url: str,
     workspace_repo: str,
     goal: str,
+    bundle_ref: str = "",
     after: list[str] | None = None,
     condition: str = "immediate",
+    task_env_ref: dict | None = None,
 ) -> JobState:
     """Create and register a new pending Job in state."""
     existing = state.jobs.get(job_id)
@@ -488,10 +505,16 @@ def add_job_to_state(
         task_id=task_id,
         role=role,
         bundle_url=bundle_url,
+        bundle_ref=bundle_ref or (
+            state.tasks[task_id].bundle_ref if task_id in state.tasks else ""
+        ),
         workspace_repo=workspace_repo,
         goal=goal,
         after=after or [],
         condition=condition,
+        task_env_ref=task_env_ref or (
+            state.tasks[task_id].task_env_ref if task_id in state.tasks else None
+        ),
         _queued_at=time.time(),
     )
     state.jobs[job_id] = job

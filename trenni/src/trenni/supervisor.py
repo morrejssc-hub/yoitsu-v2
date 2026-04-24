@@ -9,6 +9,7 @@ interface.
 from __future__ import annotations
 
 import os
+import json
 import secrets
 import threading
 import time
@@ -217,6 +218,7 @@ class Supervisor:
         token = self._pod_to_token.get(resolved_pod_id, "")
         env = {
             "BUNDLE_REPO": job.bundle_url,
+            "BUNDLE_REF": job.bundle_ref,
             "WORKSPACE_REPO": job.workspace_repo or job.bundle_url,
             "JOB_ID": job.job_id,
             "TASK_ID": job.task_id,
@@ -232,10 +234,20 @@ class Supervisor:
             "AGENT_IMAGE": self._agent_image,
             "RUNNER_LLM_MODEL": self._default_llm_model,
         }
+        if job.task_env_ref:
+            env["TASK_ENV_REF"] = json.dumps(job.task_env_ref, sort_keys=True)
         if self._default_llm_base:
             env["OPENAI_BASE_URL"] = self._default_llm_base
 
-        for key in ("OPENAI_API_KEY", "GIT_TOKEN"):
+        for key in (
+            "OPENAI_API_KEY",
+            "GIT_TOKEN",
+            "S3_ENDPOINT",
+            "S3_ACCESS_KEY",
+            "S3_SECRET_KEY",
+            "S3_BUCKET",
+            "S3_REGION",
+        ):
             val = os.environ.get(key)
             if val:
                 env[key] = val

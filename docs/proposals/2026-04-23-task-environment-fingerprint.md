@@ -1,9 +1,23 @@
-# 计划：任务环境指纹入事件
+# 历史方案：任务环境指纹入事件
 
-**状态**: Implemented
+**状态**: ✅ Implemented（已归档）
+**归档日期**: 2026-04-23
 **日期**: 2026-04-23
 **来源**: `docs/gptpro/` 评估（02-§6, 03-§3, 04 第四阶段）
 **依赖**: `docs/design/artifact-reference-model.md`
+
+## 实施状态（归档时确认）
+
+- Phase 1: `TaskEnvRef` 模型 → `contracts/src/yoitsu_contracts/events.py` ✅
+- Phase 2: orchestrator 合成 `task_env_ref` → `trenni/src/trenni/orchestrator.py` ✅
+- Phase 3: bundle.yaml `task_environment` loader → `trenni/src/trenni/control_plane.py` ✅
+- Phase 4: `TaskState.task_env_ref` + checkpoint 序列化 → `trenni/src/trenni/state.py` ✅
+- Phase 5: factorio-bundle 填 baseline env ✅
+- Phase 6: smoke / 单元测试 → `trenni/tests/test_task_env_ref.py` ✅
+- Phase 7: 事件契约文档更新 ✅
+
+> **注意**：本文档为历史提案，当前实现以代码为准。如需调整 `task_env_ref` 语义，请另开新提案。
+---
 
 ## 1. 动机
 

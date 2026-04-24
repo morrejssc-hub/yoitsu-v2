@@ -48,6 +48,7 @@ def test_capability_context_dataclass() -> None:
         workspace_path=Path("/target"),
         role="worker",
         bundle_sha="abc123",
+        task_env_ref={"factorio_version": "1.1.110"},
     )
     assert ctx.job_id == "job-123"
     assert ctx.task_id == "task-456"
@@ -58,6 +59,7 @@ def test_capability_context_dataclass() -> None:
     assert ctx.workspace_path == Path("/target")
     assert ctx.role == "worker"
     assert ctx.bundle_sha == "abc123"
+    assert ctx.task_env_ref == {"factorio_version": "1.1.110"}
     assert ctx.agent_result is None
 
 
@@ -74,6 +76,7 @@ def test_capability_context_defaults() -> None:
     assert ctx.task_id == ""
     assert ctx.goal == ""
     assert ctx.bundle_sha == ""
+    assert ctx.task_env_ref is None
     assert ctx.agent_result is None
 
 

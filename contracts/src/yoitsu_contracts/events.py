@@ -155,6 +155,7 @@ class EventTypes:
 class TriggerManualData(BaseModel):
     goal: str
     bundle_url: str
+    bundle_ref: str = ""
     role: str = "worker"
     task_id: str = ""
 
@@ -190,6 +191,7 @@ class JobLaunchedData(BaseModel):
     task_id: str
     role: str
     bundle_url: str
+    bundle_ref: str = ""
     pod_id: str = ""
 
     model_config = {"extra": "allow"}
@@ -232,6 +234,7 @@ class TaskCreatedData(BaseModel):
     task_id: str
     goal: str
     bundle: str = ""
+    bundle_ref: str = ""
     trigger: str = ""
     default_exit_role: str = "evaluator"
     task_env_ref: Optional[dict[str, Any]] = None  # TaskEnvRef as raw dict

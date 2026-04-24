@@ -65,6 +65,27 @@ def test_handle_trigger_adds_to_pending_set():
     assert "https://github.com/org/factorio-bundle" in pending
 
 
+def test_handle_trigger_pending_set_includes_bundle_ref():
+    orch = _make_fake_orchestrator()
+    event = {
+        "type": "trigger.manual.received",
+        "id": "evt-ref",
+        "ts": "2026-04-23T12:00:00Z",
+        "data": {
+            "task_id": "task-ref",
+            "goal": "test",
+            "bundle_url": "https://github.com/org/factorio-bundle",
+            "bundle_ref": "abc123",
+            "role": "worker",
+        },
+    }
+
+    orch.process_events([event])
+    orch.drain_emissions()
+
+    assert orch._bundle_env_key("https://github.com/org/factorio-bundle", "abc123") in orch.pending_bundle_envs()
+
+
 def test_pending_set_not_populated_during_replay():
     """Replay does not add to pending_bundle_envs (suppress_emit gate)."""
     orch = _make_fake_orchestrator()
@@ -195,9 +216,9 @@ def test_preload_trigger_bundle_envs_loads_new_urls():
     cp = _make_cp_for_env_test()
     calls: list[str] = []
 
-    def fake_load(url: str) -> None:
+    def fake_load(url: str, *, bundle_ref: str = "") -> None:
         calls.append(url)
-        cp._tm.register_bundle_env(url, {"factorio_version": "1.1.110"})
+        cp._tm.register_bundle_env(url, {"factorio_version": "1.1.110"}, bundle_ref=bundle_ref)
 
     cp._load_single_bundle_env = fake_load  # type: ignore[method-assign]
 
@@ -217,7 +238,7 @@ def test_preload_trigger_bundle_envs_skips_already_loaded():
     cp = _make_cp_for_env_test()
     cp._tm.register_bundle_env("https://x/known", {"factorio_version": "1.0"})
     calls: list[str] = []
-    cp._load_single_bundle_env = lambda url: calls.append(url)  # type: ignore[method-assign]
+    cp._load_single_bundle_env = lambda url, bundle_ref="": calls.append(url)  # type: ignore[method-assign]
 
     events = [
         {"type": "trigger.manual.received", "data": {"bundle_url": "https://x/known"}},

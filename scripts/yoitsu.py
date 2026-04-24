@@ -261,6 +261,12 @@ def _build_parser() -> argparse.ArgumentParser:
     submit = sub.add_parser("submit", help="Submit a task trigger")
     submit.add_argument("--bundle-url", required=True, metavar="URL", help="Bundle git repository URL")
     submit.add_argument(
+        "--bundle-ref",
+        default="",
+        metavar="REF",
+        help="Immutable bundle commit/ref to checkout (defaults to remote main)",
+    )
+    submit.add_argument(
         "--workspace-repo",
         default="",
         metavar="URL",
@@ -417,6 +423,7 @@ def _cmd_submit(args: argparse.Namespace) -> int:
             "task_id": task_id,
             "goal": args.goal,
             "bundle_url": args.bundle_url,
+            "bundle_ref": args.bundle_ref,
             "workspace_repo": workspace_repo,
             "role": args.role,
             "default_exit_role": default_exit_role,
@@ -434,6 +441,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
     print(f"  task_id  : {task_id}")
     print(f"  event_id : {event['id']}")
     print(f"  bundle   : {args.bundle_url}")
+    if args.bundle_ref:
+        print(f"  ref      : {args.bundle_ref}")
     print(f"  workspace: {workspace_repo}")
     print(f"  role     : {args.role}")
     if task_env:

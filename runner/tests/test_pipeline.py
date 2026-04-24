@@ -35,6 +35,26 @@ class _FakeEmitter:
     pass
 
 
+class _ExplodingLLM:
+    def call(self, messages: list[dict], tools: list[dict]) -> _FakeResponse:
+        raise AssertionError("noop role must not call LLM")
+
+
+def test_run_agent_loop_noop_role_skips_llm() -> None:
+    result = _run_agent_loop(
+        job_id="job-1",
+        system_prompt="__YOITSU_NOOP__",
+        task_content="task",
+        workspace="/tmp",
+        llm=_ExplodingLLM(),
+        tools=_FakeTools(),
+        emitter=_FakeEmitter(),
+    )
+
+    assert result["status"] == "complete"
+    assert result["summary"] == "No-op role completed."
+
+
 def test_run_agent_loop_retries_when_finish_reason_tool_calls_but_none_parseable() -> None:
     llm = _FakeLLM(
         [

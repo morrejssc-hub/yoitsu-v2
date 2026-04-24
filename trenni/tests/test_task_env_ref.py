@@ -60,6 +60,58 @@ def test_trigger_task_env_emitted_in_task_created():
     assert data["task_env_ref"]["factorio_version"] == "1.1.110"
 
 
+def test_bundle_ref_emitted_and_copied_to_root_job():
+    orch = _make_orchestrator()
+    event = {
+        "type": "trigger.manual.received",
+        "id": "evt-ref",
+        "ts": "2026-04-23T10:00:00Z",
+        "data": {
+            "task_id": "task-ref",
+            "goal": "test bundle ref",
+            "bundle_url": "https://github.com/org/bundle",
+            "bundle_ref": "abc123def",
+            "role": "worker",
+            "task_env": {"factorio_version": "1.1.110"},
+        },
+    }
+
+    orch.process_events([event])
+    emissions = orch.drain_emissions()
+
+    task_created = [e for e in emissions if e[0] == "orchestrator.task.created"]
+    assert task_created[0][1]["bundle_ref"] == "abc123def"
+    task = orch.state.tasks["task-ref"]
+    job = orch.state.jobs[Orchestrator._stable_id("job", "root", "task-ref", "worker")]
+    assert task.bundle_ref == "abc123def"
+    assert job.bundle_ref == "abc123def"
+    assert job.task_env_ref == {"factorio_version": "1.1.110"}
+
+
+def test_bundle_env_key_includes_bundle_ref():
+    orch = _make_orchestrator()
+    orch.register_bundle_env(
+        "https://github.com/org/bundle",
+        {"factorio_version": "1.1.110"},
+        bundle_ref="abc123",
+    )
+
+    merged = orch._merge_task_env(
+        orch._bundle_env_overrides[orch._bundle_env_key("https://github.com/org/bundle", "abc123")],
+        None,
+    )
+
+    assert merged["factorio_version"] == "1.1.110"
+
+
+def test_bundle_env_key_does_not_split_ssh_url_without_ref():
+    orch = _make_orchestrator()
+    assert orch.split_bundle_env_key("git@github.com:org/bundle.git") == (
+        "git@github.com:org/bundle.git",
+        "",
+    )
+
+
 def test_trigger_task_env_overrides_bundle_env():
     """Trigger task_env fields override bundle task_environment fields."""
     orch = _make_orchestrator()

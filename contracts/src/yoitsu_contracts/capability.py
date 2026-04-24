@@ -76,6 +76,7 @@ class CapabilityContext:
 
     # Additional metadata capabilities may need
     bundle_sha: str = ""
+    task_env_ref: dict[str, Any] | None = None
     agent_result: Any = None  # AgentResult type, only available in finalize
 
 

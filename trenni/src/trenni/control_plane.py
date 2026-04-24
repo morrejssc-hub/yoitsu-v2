@@ -87,8 +87,9 @@ class ControlPlane:
         # Pre-load task_environment for all known bundles after replay.
         # After checkpoint restore, _bundle_env_overrides is already populated,
         # so this only loads for bundles not yet registered (cold start or new bundles).
-        for bundle_url in self._all_known_bundle_urls():
-            self._load_single_bundle_env(bundle_url)
+        for key in self._all_known_bundle_urls():
+            bundle_url, bundle_ref = self._tm.split_bundle_env_key(key)
+            self._load_single_bundle_env(bundle_url, bundle_ref=bundle_ref)
 
     def _rebuild_with_retry(self, *, max_attempts: int = 30, backoff: float = 2.0) -> None:
         """Wrap ``rebuild_state`` with retry on Pasloe connection failures.
@@ -333,11 +334,11 @@ class ControlPlane:
     # ------------------------------------------------------------------
 
     def _all_known_bundle_urls(self) -> set[str]:
-        """Collect unique bundle_urls from all tasks in state."""
+        """Collect unique bundle-url/ref keys from all tasks in state."""
         urls: set[str] = set()
         for task in self._tm.state.tasks.values():
             if task.bundle_url:
-                urls.add(task.bundle_url)
+                urls.add(self._tm._bundle_env_key(task.bundle_url, task.bundle_ref))
         return urls
 
     def _preload_trigger_bundle_envs(self, events: list[dict]) -> None:
@@ -351,23 +352,29 @@ class ControlPlane:
         for e in events:
             if e.get("type") != "trigger.manual.received":
                 continue
-            bundle_url = (e.get("data") or {}).get("bundle_url") or ""
-            if not bundle_url or bundle_url in seen:
+            data = e.get("data") or {}
+            bundle_url = data.get("bundle_url") or ""
+            bundle_ref = data.get("bundle_ref") or data.get("bundle_sha") or ""
+            if not bundle_url:
                 continue
-            seen.add(bundle_url)
-            if bundle_url in self._tm._bundle_env_overrides:
+            key = self._tm._bundle_env_key(bundle_url, bundle_ref)
+            if key in seen:
                 continue
-            self._load_single_bundle_env(bundle_url)
-            self._tm.mark_bundle_env_loaded(bundle_url)
+            seen.add(key)
+            if key in self._tm._bundle_env_overrides:
+                continue
+            self._load_single_bundle_env(bundle_url, bundle_ref=bundle_ref)
+            self._tm.mark_bundle_env_loaded(bundle_url, bundle_ref)
 
     def _load_pending_bundle_envs(self) -> None:
         """Drain Orchestrator's pending bundle_env set and load each via git."""
         pending = self._tm.pending_bundle_envs()
-        for bundle_url in pending:
-            self._load_single_bundle_env(bundle_url)
-            self._tm.mark_bundle_env_loaded(bundle_url)
+        for key in pending:
+            bundle_url, bundle_ref = self._tm.split_bundle_env_key(key)
+            self._load_single_bundle_env(bundle_url, bundle_ref=bundle_ref)
+            self._tm.mark_bundle_env_loaded(bundle_url, bundle_ref)
 
-    def _load_single_bundle_env(self, bundle_url: str) -> None:
+    def _load_single_bundle_env(self, bundle_url: str, *, bundle_ref: str = "") -> None:
         """Clone bundle.yaml from git, extract task_environment, register it.
 
         Non-fatal: failures logged but don't raise. Short timeout (5s) to
@@ -386,17 +393,33 @@ class ControlPlane:
         import tempfile
         import yaml
 
-        logger.debug(f"Loading bundle env from {bundle_url}")
+        logger.debug(f"Loading bundle env from {bundle_url} ref={bundle_ref or 'main'}")
         tmpdir: str | None = None
         try:
             tmpdir = tempfile.mkdtemp(prefix="yoitsu-bundle-")
+            clone_args = ["git", "clone", "--quiet", bundle_url, tmpdir]
+            if not bundle_ref:
+                clone_args = ["git", "clone", "--depth", "1", "--quiet", bundle_url, tmpdir]
             result = subprocess.run(
-                ["git", "clone", "--depth", "1", "--quiet", bundle_url, tmpdir],
+                clone_args,
                 capture_output=True, text=True, timeout=5,
             )
             if result.returncode != 0:
                 logger.warning(f"git clone failed for {bundle_url}: {result.stderr.strip()}")
                 return
+
+            if bundle_ref:
+                checkout = subprocess.run(
+                    ["git", "checkout", "--quiet", bundle_ref],
+                    cwd=tmpdir,
+                    capture_output=True, text=True, timeout=5,
+                )
+                if checkout.returncode != 0:
+                    logger.warning(
+                        f"git checkout {bundle_ref} failed for {bundle_url}: "
+                        f"{checkout.stderr.strip()}"
+                    )
+                    return
 
             bundle_yaml_path = os.path.join(tmpdir, "bundle.yaml")
             if not os.path.isfile(bundle_yaml_path):
@@ -408,9 +431,9 @@ class ControlPlane:
 
             task_env = bundle.get("task_environment")
             if isinstance(task_env, dict) and task_env:
-                self._tm.register_bundle_env(bundle_url, task_env)
+                self._tm.register_bundle_env(bundle_url, task_env, bundle_ref=bundle_ref)
                 logger.info(
-                    f"Registered task_environment from {bundle_url}: "
+                    f"Registered task_environment from {bundle_url}@{bundle_ref or 'main'}: "
                     f"keys={list(task_env.keys())}"
                 )
             else:

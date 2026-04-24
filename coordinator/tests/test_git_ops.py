@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+import subprocess
 
 from coordinator import git_ops
 
@@ -134,3 +135,39 @@ def test_cli_credentials_embed_github_access_token_username(
     remote = git_ops._with_cli_credentials("https://github.com/acme/widgets.git")
 
     assert remote == "https://x-access-token:secret%2Ftoken@github.com/acme/widgets.git"
+
+
+def test_git_checkout_ref_detaches_requested_ref(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    git_ops.git_checkout_ref(tmp_path, "abc123")
+
+    assert calls == [["git", "checkout", "--detach", "abc123"]]
+
+
+def test_git_checkout_ref_falls_back_to_origin_branch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[-1] == "feature":
+            raise subprocess.CalledProcessError(1, cmd, stderr="missing")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    git_ops.git_checkout_ref(tmp_path, "feature")
+
+    assert calls == [
+        ["git", "checkout", "--detach", "feature"],
+        ["git", "checkout", "--detach", "origin/feature"],
+    ]
