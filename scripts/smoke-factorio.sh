@@ -28,10 +28,15 @@ SMOKE_POSTGRES_IMAGE="${SMOKE_POSTGRES_IMAGE:-docker.io/library/postgres:17}"
 SMOKE_POSTGRES_CONTAINER="${SMOKE_POSTGRES_CONTAINER:-yoitsu-smoke-postgres-$$}"
 SMOKE_POSTGRES_PORT="${SMOKE_POSTGRES_PORT:-}"
 BUNDLE_URL="${BUNDLE_URL:-https://github.com/morrejssc-hub/factorio-bundle.git}"
-WORKSPACE_REPO="${WORKSPACE_REPO:-$BUNDLE_URL}"
+WORKSPACE_REPO="${WORKSPACE_REPO:-}"
 SMOKE_DB="${SMOKE_DB:-pasloe_smoke_$(date +%s)_$$}"
 SMOKE_PASLOE_MODE="${SMOKE_PASLOE_MODE:-jsonl}"
 SMOKE_EVENT_LOG="${SMOKE_EVENT_LOG:-/tmp/yoitsu-factorio-smoke-${SMOKE_DB}.jsonl}"
+SMOKE_ROLE="${SMOKE_ROLE:-worker}"
+SMOKE_TASK_ID="${SMOKE_TASK_ID:-}"
+SMOKE_EXIT_ROLE="${SMOKE_EXIT_ROLE:-}"
+SMOKE_GOAL="${SMOKE_GOAL:-}"
+SMOKE_GOAL_FILE="${SMOKE_GOAL_FILE:-}"
 
 PASLOE_PID=""
 PASLOE_LOG=""
@@ -42,8 +47,139 @@ TRENNI_URL=""
 POD_SNAPSHOT="$(mktemp)"
 POD_SNAPSHOT_READY=0
 
+usage() {
+    cat <<'EOF'
+Usage: scripts/smoke-factorio.sh [options]
+
+Options:
+  --role NAME            Role to submit (default: SMOKE_ROLE or worker)
+  --task-id ID           Task id to submit (default: factorio-smoke-<time>)
+  --task TEXT            Task/goal text to submit
+  --task-file PATH       Read task/goal text from file
+  --goal TEXT            Alias for --task
+  --goal-file PATH       Alias for --task-file
+  --exit-role NAME       Default exit role for the task
+  --bundle-url URL       Bundle repository URL
+  --workspace-repo URL   Workspace repository URL (default: bundle URL)
+  --pasloe-mode MODE     jsonl or postgres
+  --event-log PATH       JSONL event log path
+  --service-only         Start services, health-check, then exit
+  --skip-build           Skip image rebuild
+  --no-cleanup           Leave smoke services running
+  -h, --help             Show this help
+
+Environment aliases are also supported:
+  SMOKE_ROLE, SMOKE_TASK_ID, SMOKE_GOAL, SMOKE_GOAL_FILE, SMOKE_EXIT_ROLE
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --role)
+            SMOKE_ROLE="$2"
+            shift 2
+            ;;
+        --task-id)
+            SMOKE_TASK_ID="$2"
+            shift 2
+            ;;
+        --task|--goal)
+            SMOKE_GOAL="$2"
+            shift 2
+            ;;
+        --task-file|--goal-file)
+            SMOKE_GOAL_FILE="$2"
+            shift 2
+            ;;
+        --exit-role|--default-exit-role)
+            SMOKE_EXIT_ROLE="$2"
+            shift 2
+            ;;
+        --bundle-url)
+            BUNDLE_URL="$2"
+            shift 2
+            ;;
+        --workspace-repo)
+            WORKSPACE_REPO="$2"
+            shift 2
+            ;;
+        --pasloe-mode)
+            SMOKE_PASLOE_MODE="$2"
+            shift 2
+            ;;
+        --event-log)
+            SMOKE_EVENT_LOG="$2"
+            shift 2
+            ;;
+        --service-only)
+            SERVICE_ONLY=1
+            shift
+            ;;
+        --skip-build)
+            SKIP_BUILD=1
+            shift
+            ;;
+        --no-cleanup)
+            CLEANUP=0
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ -z "$WORKSPACE_REPO" ]; then
+    WORKSPACE_REPO="$BUNDLE_URL"
+fi
+
 log() {
     printf '>>> %s\n' "$*"
+}
+
+default_goal() {
+    local role="$1"
+    local task_id="$2"
+    if [ "$role" = "implementer" ]; then
+        cat <<EOF
+PROPOSAL:
+FILE: smoke-runs/${task_id}.md
+CHANGE: Create this file with a short smoke marker containing task_id=${task_id}, role=${role}, and the current UTC time.
+REASON: Verify the implementer role can make a real workspace commit for the git PR and auto-merge pipeline.
+EOF
+        return 0
+    fi
+
+    if [ "$role" = "worker" ]; then
+        printf '%s\n' "请完成以下三个任务以持续测试系统：1. 使用 scripts/query_game_state.lua 获取当前游戏状态的详尽概览（实体总数、资源矿点分布等）；2. 根据上一步观察到的结果，尝试编写并执行一段简短的 Lua 代码在玩家附近放置一个木箱（wooden-chest）并确认；3. 将你的完整步骤、遇到的问题以及观察结果总结记录在中英文双语的 SUMMARY.md 文件中。"
+        return 0
+    fi
+
+    printf 'Run a smoke task for role %s and report the result.\n' "$role"
+}
+
+resolve_goal() {
+    local role="$1"
+    local task_id="$2"
+    if [ -n "$SMOKE_GOAL_FILE" ]; then
+        if [ ! -f "$SMOKE_GOAL_FILE" ]; then
+            echo "Task file not found: $SMOKE_GOAL_FILE" >&2
+            return 1
+        fi
+        cat "$SMOKE_GOAL_FILE"
+        return 0
+    fi
+    if [ -n "$SMOKE_GOAL" ]; then
+        printf '%s\n' "$SMOKE_GOAL"
+        return 0
+    fi
+    default_goal "$role" "$task_id"
 }
 
 port_available() {
@@ -279,6 +415,10 @@ fi
 
 echo ">>> Bundle remote: $BUNDLE_URL"
 echo ">>> Target remote: $WORKSPACE_REPO"
+echo ">>> Role: $SMOKE_ROLE"
+if [ -n "$SMOKE_EXIT_ROLE" ]; then
+    echo ">>> Exit role: $SMOKE_EXIT_ROLE"
+fi
 echo ">>> Pasloe mode: $SMOKE_PASLOE_MODE"
 if [ "$SMOKE_PASLOE_MODE" = "jsonl" ]; then
     echo ">>> Smoke event log: $SMOKE_EVENT_LOG"
@@ -292,15 +432,22 @@ if [ "$SERVICE_ONLY" = "1" ]; then
 fi
 
 echo ">>> Submitting factorio-bundle test job..."
-TASK_ID="factorio-smoke-$(date +%s)"
-GOAL="请完成以下三个任务以持续测试系统：1. 使用 scripts/query_game_state.lua 获取当前游戏状态的详尽概览（实体总数、资源矿点分布等）；2. 根据上一步观察到的结果，尝试编写并执行一段简短的 Lua 代码在玩家附近放置一个木箱（wooden-chest）并确认；3. 将你的完整步骤、遇到的问题以及观察结果总结记录在中英文双语的 SUMMARY.md 文件中。"
-
-./scripts/yoitsu --pasloe-url "$PASLOE_URL" submit \
+TASK_ID="${SMOKE_TASK_ID:-factorio-smoke-$(date +%s)}"
+GOAL="$(resolve_goal "$SMOKE_ROLE" "$TASK_ID")"
+submit_args=(
+    --pasloe-url "$PASLOE_URL"
+    submit
     --bundle-url "$BUNDLE_URL" \
     --workspace-repo "$WORKSPACE_REPO" \
     --goal "$GOAL" \
-    --role worker \
+    --role "$SMOKE_ROLE" \
     --task-id "$TASK_ID"
+)
+if [ -n "$SMOKE_EXIT_ROLE" ]; then
+    submit_args+=(--default-exit-role "$SMOKE_EXIT_ROLE")
+fi
+
+./scripts/yoitsu "${submit_args[@]}"
 
 echo ">>> Job submitted: $TASK_ID"
 echo ">>> Monitor with: ./scripts/yoitsu --pasloe-url $PASLOE_URL status --task-id $TASK_ID"
@@ -319,10 +466,21 @@ for i in {1..120}; do
 done
 
 echo "=== Final job status ==="
-./scripts/yoitsu --pasloe-url "$PASLOE_URL" status --task-id "$TASK_ID"
+FINAL_STATUS="$(./scripts/yoitsu --pasloe-url "$PASLOE_URL" status --task-id "$TASK_ID")"
+printf '%s\n' "$FINAL_STATUS"
 
 if [ "$FINISHED" != "1" ]; then
     echo "Smoke test timed out waiting for task $TASK_ID" >&2
+    exit 1
+fi
+
+if echo "$FINAL_STATUS" | grep -qE "terminal=failed|state  : (failed|pending)"; then
+    echo "Smoke test reached a semantic failure state for task $TASK_ID" >&2
+    exit 1
+fi
+
+if ! echo "$FINAL_STATUS" | grep -qE "terminal=completed|state  : completed"; then
+    echo "Smoke test did not report a completed terminal state for task $TASK_ID" >&2
     exit 1
 fi
 
