@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Factorio bundle smoke test.
-# Runs an isolated Pasloe + Trenni pair so smoke events do not leak into the
-# long-running development stack.
+# Runs an isolated JSONL-backed Pasloe + Trenni pair so smoke events do not
+# leak into the long-running development stack.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,6 +29,9 @@ SMOKE_POSTGRES_CONTAINER="${SMOKE_POSTGRES_CONTAINER:-yoitsu-smoke-postgres-$$}"
 SMOKE_POSTGRES_PORT="${SMOKE_POSTGRES_PORT:-}"
 BUNDLE_URL="${BUNDLE_URL:-https://github.com/morrejssc-hub/factorio-bundle.git}"
 WORKSPACE_REPO="${WORKSPACE_REPO:-$BUNDLE_URL}"
+SMOKE_DB="${SMOKE_DB:-pasloe_smoke_$(date +%s)_$$}"
+SMOKE_PASLOE_MODE="${SMOKE_PASLOE_MODE:-jsonl}"
+SMOKE_EVENT_LOG="${SMOKE_EVENT_LOG:-/tmp/yoitsu-factorio-smoke-${SMOKE_DB}.jsonl}"
 
 PASLOE_PID=""
 PASLOE_LOG=""
@@ -36,7 +39,6 @@ PASLOE_URL=""
 TRENNI_PID=""
 TRENNI_LOG=""
 TRENNI_URL=""
-SMOKE_DB="${SMOKE_DB:-pasloe_smoke_$(date +%s)_$$}"
 POD_SNAPSHOT="$(mktemp)"
 POD_SNAPSHOT_READY=0
 
@@ -144,8 +146,6 @@ start_services() {
     echo "=== Starting smoke services ==="
     snapshot_pods
 
-    start_postgres
-
     local pasloe_port
     local trenni_port
     pasloe_port="${SMOKE_PASLOE_PORT:-$(pick_port 18080)}"
@@ -153,16 +153,33 @@ start_services() {
     PASLOE_URL="http://127.0.0.1:${pasloe_port}"
     TRENNI_URL="http://127.0.0.1:${trenni_port}"
 
-    log "Starting Pasloe on $PASLOE_URL (db=$SMOKE_DB)"
     PASLOE_LOG="$(mktemp)"
-    PASLOE_PG_USER="$PASLOE_PG_USER" \
-    PASLOE_PG_PASSWORD="$PASLOE_PG_PASSWORD" \
-    PASLOE_PG_HOST="$PASLOE_PG_HOST" \
-    PASLOE_PG_PORT="$PASLOE_PG_PORT" \
-    PASLOE_PG_DB="$SMOKE_DB" \
-        uv run uvicorn pasloe.app:app --host 127.0.0.1 --port "$pasloe_port" \
-        > "$PASLOE_LOG" 2>&1 &
-    PASLOE_PID=$!
+    if [ "$SMOKE_PASLOE_MODE" = "jsonl" ]; then
+        log "Starting JSONL Pasloe on $PASLOE_URL (events=$SMOKE_EVENT_LOG)"
+        mkdir -p "$(dirname "$SMOKE_EVENT_LOG")"
+        touch "$SMOKE_EVENT_LOG"
+        uv run python scripts/pasloe-jsonl.py \
+            --host 127.0.0.1 \
+            --port "$pasloe_port" \
+            --path "$SMOKE_EVENT_LOG" \
+            > "$PASLOE_LOG" 2>&1 &
+        PASLOE_PID=$!
+    elif [ "$SMOKE_PASLOE_MODE" = "postgres" ]; then
+        start_postgres
+
+        log "Starting Pasloe on $PASLOE_URL (db=$SMOKE_DB)"
+        PASLOE_PG_USER="$PASLOE_PG_USER" \
+        PASLOE_PG_PASSWORD="$PASLOE_PG_PASSWORD" \
+        PASLOE_PG_HOST="$PASLOE_PG_HOST" \
+        PASLOE_PG_PORT="$PASLOE_PG_PORT" \
+        PASLOE_PG_DB="$SMOKE_DB" \
+            uv run uvicorn pasloe.app:app --host 127.0.0.1 --port "$pasloe_port" \
+            > "$PASLOE_LOG" 2>&1 &
+        PASLOE_PID=$!
+    else
+        echo "Unsupported SMOKE_PASLOE_MODE: $SMOKE_PASLOE_MODE" >&2
+        return 1
+    fi
     wait_for_health "Pasloe" "${PASLOE_URL}/health" "$PASLOE_LOG"
 
     log "Starting Trenni on $TRENNI_URL"
@@ -234,7 +251,11 @@ delete_services() {
         PASLOE_PID=""
     fi
 
-    stop_postgres
+    if [ "$SMOKE_PASLOE_MODE" = "postgres" ]; then
+        stop_postgres
+    elif [ "$SMOKE_PASLOE_MODE" = "jsonl" ]; then
+        log "Smoke event log preserved: $SMOKE_EVENT_LOG"
+    fi
     rm -f "$POD_SNAPSHOT"
 }
 
@@ -258,6 +279,10 @@ fi
 
 echo ">>> Bundle remote: $BUNDLE_URL"
 echo ">>> Target remote: $WORKSPACE_REPO"
+echo ">>> Pasloe mode: $SMOKE_PASLOE_MODE"
+if [ "$SMOKE_PASLOE_MODE" = "jsonl" ]; then
+    echo ">>> Smoke event log: $SMOKE_EVENT_LOG"
+fi
 
 start_services
 
