@@ -1,22 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+script_path="${BASH_SOURCE[0]:-$0}"
+repo_root="$(cd "$(dirname "$script_path")/.." && pwd)"
 config_dir="${HOME}/.config/containers/systemd/yoitsu-v2"
 app_config_dir="${HOME}/.config/yoitsu-v2"
 legacy_config_dir="${HOME}/.config/containers/systemd/yoitsu"
 clear_pasloe=0
+rebuild_images=0
 trenni_port=""
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/deploy-quadlet.sh [--clear-pasloe]
+Usage: ./scripts/deploy-quadlet.sh [--clear-pasloe] [--rebuild-images] [--reset]
 
 Installs the yoitsu-v2 stack in a hybrid architecture:
 - Pasloe & Postgres: Podman Quadlets
 - Trenni: Host-native systemd user service (to avoid Podman-in-Podman issues)
 
-Uses 'uv' for Trenni installation and local venv setup.
+The script is intentionally a full local redeploy helper: it stops old
+yoitsu/yoitsu-v2 services, removes project-scoped runtime containers/pods that
+may hold ports, then starts a fresh stack.
+
+Options:
+  --clear-pasloe    Remove the yoitsu-v2 Postgres volume before startup.
+  --rebuild-images  Rebuild dev container images before startup.
+  --reset           Equivalent to --clear-pasloe --rebuild-images.
+
+Uses 'uv' for Trenni installation and local venv setup. If repo .env exists,
+selected runtime settings such as S3 credentials are copied into Trenni's host
+EnvironmentFile so Coordinator pods inherit them.
 EOF
 }
 
@@ -35,26 +48,49 @@ read_env_value() {
   sed -n "s/^${key}=//p" "$file" | tail -n 1
 }
 
-append_env_if_present() {
-  local file="$1"
-  local key="$2"
-  local value="${3:-}"
+read_first_env_value() {
+  local key="$1"
+  shift
+  local file
+  local value
 
-  if [[ -n "$value" ]]; then
-    printf '%s=%s\n' "$key" "$value" >>"$file"
-  fi
+  for file in "$@"; do
+    value="$(read_env_value "$file" "$key" || true)"
+    if [[ -n "$value" ]]; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+  done
+
+  return 1
 }
 
 upsert_env_line() {
   local file="$1"
   local key="$2"
   local value="$3"
+  local tmp
 
-  if grep -q "^${key}=" "$file" 2>/dev/null; then
-    sed -i "s|^${key}=.*|${key}=${value}|" "$file"
+  tmp="$(mktemp)"
+  if [[ -f "$file" ]]; then
+    awk -v key="$key" -v value="$value" '
+      BEGIN { written = 0 }
+      $0 ~ "^" key "=" {
+        print key "=" value
+        written = 1
+        next
+      }
+      { print }
+      END {
+        if (!written) {
+          print key "=" value
+        }
+      }
+    ' "$file" >"$tmp"
   else
-    printf '%s=%s\n' "$key" "$value" >>"$file"
+    printf '%s=%s\n' "$key" "$value" >"$tmp"
   fi
+  mv "$tmp" "$file"
 }
 
 ensure_env_line() {
@@ -164,9 +200,18 @@ PY
 
 pick_trenni_port() {
   local candidate
+  local preferred
+  local seen=" "
   log "Checking port availability for Trenni API..."
 
-  for candidate in 9090 8100 9100; do
+  preferred="$(read_first_env_value "TRENNI_API_PORT" \
+    "$repo_root/.env" "${app_config_dir}/trenni.env" || true)"
+
+  for candidate in ${preferred:-} 9100 8100 9090; do
+    if [[ " ${seen} " == *" ${candidate} "* ]]; then
+      continue
+    fi
+    seen="${seen}${candidate} "
     if port_available "$candidate"; then
       printf '%s\n' "$candidate"
       return 0
@@ -181,6 +226,7 @@ ensure_trenni_env() {
   local port="$1"
   local dst_dir="${app_config_dir}"
   local dst="${dst_dir}/trenni.env"
+  local local_env="${repo_root}/.env"
   local legacy_env="${legacy_config_dir}/trenni.env"
   local git_token=""
 
@@ -200,45 +246,91 @@ ensure_trenni_env() {
   ensure_env_line "$dst" "TRENNI_SUPERVISOR_BACKFILL_SECONDS" "30.0"
 
   local openai_api_key
-  local openai_base_url
+  local runner_llm_base
   local runner_llm_model
 
-  openai_api_key="$(read_env_value "$legacy_env" "OPENAI_API_KEY" || true)"
-  openai_base_url="$(read_env_value "$legacy_env" "OPENAI_BASE_URL" || true)"
-  runner_llm_model="$(read_env_value "$legacy_env" "RUNNER_LLM_MODEL" || true)"
+  openai_api_key="$(read_first_env_value "OPENAI_API_KEY" "$local_env" "$legacy_env" || true)"
+  runner_llm_base="$(read_first_env_value "RUNNER_LLM_API_BASE" "$local_env" "$legacy_env" || true)"
+  if [[ -z "$runner_llm_base" ]]; then
+    runner_llm_base="$(read_first_env_value "OPENAI_BASE_URL" "$local_env" "$legacy_env" || true)"
+  fi
+  runner_llm_model="$(read_first_env_value "RUNNER_LLM_MODEL" "$local_env" "$legacy_env" || true)"
 
   if [[ -n "$openai_api_key" ]]; then
     upsert_env_line "$dst" "OPENAI_API_KEY" "$openai_api_key"
   fi
-  if [[ -n "$openai_base_url" ]]; then
-    upsert_env_line "$dst" "OPENAI_BASE_URL" "$openai_base_url"
+  if [[ -n "$runner_llm_base" ]]; then
+    upsert_env_line "$dst" "TRENNI_RUNNER_LLM_BASE" "$runner_llm_base"
   fi
   if [[ -n "$runner_llm_model" ]]; then
-    upsert_env_line "$dst" "RUNNER_LLM_MODEL" "$runner_llm_model"
+    upsert_env_line "$dst" "TRENNI_RUNNER_LLM_MODEL" "$runner_llm_model"
   fi
 
-  git_token="$(read_env_value "$legacy_env" "GIT_TOKEN" || true)"
+  git_token="$(read_first_env_value "GIT_TOKEN" "$local_env" "$legacy_env" || true)"
   if [[ -z "$git_token" ]]; then
-    git_token="$(read_env_value "$legacy_env" "GITHUB_TOKEN" || true)"
+    git_token="$(read_first_env_value "GITHUB_TOKEN" "$local_env" "$legacy_env" || true)"
   fi
   if [[ -n "$git_token" ]]; then
     upsert_env_line "$dst" "GIT_TOKEN" "$git_token"
   fi
+
+  local key
+  local value
+  for key in S3_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY S3_BUCKET S3_REGION; do
+    value="$(read_first_env_value "$key" "$local_env" "$legacy_env" || true)"
+    if [[ -n "$value" ]]; then
+      upsert_env_line "$dst" "$key" "$value"
+    fi
+  done
+}
+
+sync_repo_env() {
+  local port="$1"
+  local local_env="${repo_root}/.env"
+
+  if [[ ! -f "$local_env" ]]; then
+    return 0
+  fi
+
+  log "Updating repo .env local service URLs"
+  upsert_env_line "$local_env" "PASLOE_URL" "http://127.0.0.1:8080"
+  upsert_env_line "$local_env" "TRENNI_URL" "http://127.0.0.1:${port}"
+  upsert_env_line "$local_env" "TRENNI_PASLOE_URL" "http://127.0.0.1:8080"
 }
 
 stop_existing_units() {
-  log "Stopping existing yoitsu-v2 services (including old containers)"
+  log "Stopping existing yoitsu/yoitsu-v2 services"
   systemctl --user stop \
+    yoitsu-trenni.service \
+    yoitsu-pasloe.service \
+    yoitsu-postgres.service \
+    yoitsu-pod.service \
+    yoitsu-v2-ingress.service \
     yoitsu-v2-trenni.service \
     yoitsu-v2-pasloe.service \
     yoitsu-v2-postgres.service \
     yoitsu-v2-pod.service >/dev/null 2>&1 || true
 }
 
-remove_manual_runtime() {
-  log "Removing manual yoitsu-v2 containers and pods if present"
-  podman rm -f -v yoitsu-v2-trenni yoitsu-v2-pasloe yoitsu-v2-postgres pasloe-postgres >/dev/null 2>&1 || true
-  podman pod rm -f yoitsu-v2 >/dev/null 2>&1 || true
+remove_project_runtime() {
+  local name
+
+  log "Removing project containers and pods if present"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    podman rm -f -v "$name" >/dev/null 2>&1 || true
+  done < <(
+    podman ps --all --format '{{.Names}}' 2>/dev/null \
+      | grep -E '^(yoitsu|yoitsu-v2)(-|$)|^pasloe-postgres$' || true
+  )
+
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    podman pod rm -f "$name" >/dev/null 2>&1 || true
+  done < <(
+    podman pod ps --all --format '{{.Name}}' 2>/dev/null \
+      | grep -E '^(yoitsu|yoitsu-v2)(-|$)' || true
+  )
 }
 
 clear_pasloe_state() {
@@ -255,15 +347,33 @@ reload_systemd() {
   systemctl --user daemon-reload
   systemctl --user reset-failed \
     podman.socket \
+    yoitsu-pod.service \
+    yoitsu-postgres.service \
+    yoitsu-pasloe.service \
+    yoitsu-trenni.service \
     yoitsu-v2-pod.service \
+    yoitsu-v2-ingress.service \
     yoitsu-v2-postgres.service \
     yoitsu-v2-pasloe.service \
     yoitsu-v2-trenni.service >/dev/null 2>&1 || true
 }
 
+build_images_if_requested() {
+  if [[ "$rebuild_images" -ne 1 ]]; then
+    return 0
+  fi
+
+  log "Rebuilding dev container images"
+  "$repo_root/scripts/build-images.sh" dev
+}
+
 start_stack() {
-  log "Starting yoitsu-v2 pod units and native Trenni service"
-  systemctl --user start yoitsu-v2-pod.service yoitsu-v2-trenni.service
+  log "Starting yoitsu-v2 pod units, Pasloe stack, and native Trenni service"
+  systemctl --user start \
+    yoitsu-v2-pod.service \
+    yoitsu-v2-postgres.service \
+    yoitsu-v2-pasloe.service \
+    yoitsu-v2-trenni.service
 }
 
 wait_for_http() {
@@ -295,39 +405,56 @@ show_status() {
     yoitsu-v2-trenni.service
 }
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --clear-pasloe)
-      clear_pasloe=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      printf 'Unknown argument: %s\n\n' "$1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
+main() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --clear-pasloe)
+        clear_pasloe=1
+        shift
+        ;;
+      --rebuild-images)
+        rebuild_images=1
+        shift
+        ;;
+      --reset)
+        clear_pasloe=1
+        rebuild_images=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        printf 'Unknown argument: %s\n\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
 
-install_quadlet_units
-install_host_units
-ensure_trenni_venv
-ensure_podman_socket_dropin
-ensure_postgres_env
-ensure_pasloe_env
-stop_existing_units
-remove_manual_runtime
-restart_podman_socket
-trenni_port="$(pick_trenni_port)"
-log "Using Trenni API port ${trenni_port}"
-ensure_trenni_env "$trenni_port"
-reload_systemd
-clear_pasloe_state
-start_stack
-wait_for_http "Pasloe" "http://127.0.0.1:8080/health" 120
-wait_for_http "Trenni" "http://127.0.0.1:${trenni_port}/health" 120
-show_status
+  install_quadlet_units
+  install_host_units
+  ensure_trenni_venv
+  ensure_podman_socket_dropin
+  ensure_postgres_env
+  ensure_pasloe_env
+  stop_existing_units
+  remove_project_runtime
+  build_images_if_requested
+  restart_podman_socket
+  trenni_port="$(pick_trenni_port)"
+  log "Using Trenni API port ${trenni_port}"
+  ensure_trenni_env "$trenni_port"
+  sync_repo_env "$trenni_port"
+  reload_systemd
+  clear_pasloe_state
+  start_stack
+  wait_for_http "Pasloe" "http://127.0.0.1:8080/health" 120
+  wait_for_http "Trenni" "http://127.0.0.1:${trenni_port}/health" 120
+  show_status
+}
+
+if [[ "${YOITSU_DEPLOY_SKIP_MAIN:-0}" != "1" ]]; then
+  main "$@"
+fi

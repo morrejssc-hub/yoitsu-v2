@@ -4,7 +4,7 @@ Description=Yoitsu v2 PostgreSQL
 [Container]
 ContainerName=yoitsu-v2-postgres
 Image=docker.io/library/postgres:17
-Pull=newer
+Pull=missing
 Pod=yoitsu-v2.pod
 StartWithPod=true
 
