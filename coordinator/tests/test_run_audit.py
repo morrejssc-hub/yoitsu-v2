@@ -148,3 +148,49 @@ cases:
     assert rc == 1
     assert run_calls == ["baseline", "candidate"]
     assert (tmp_path / "reports" / f"audit-{mod.dt.date.today().isoformat()}.md").exists()
+
+
+def test_run_phase_preserves_failed_job_bundle_sha(monkeypatch) -> None:
+    mod = _load_run_audit()
+
+    class Client:
+        def post_event(self, data):
+            self.data = data
+
+        def get(self, path, **params):
+            if path == "/jobs":
+                return [{"role": "worker", "job_id": "job-1"}]
+            if path == "/jobs/job-1/terminal":
+                return {"state": "failed"}
+            if path == "/events" and params.get("type") == "coordinator.job.failed":
+                return {
+                    "items": [
+                        {
+                            "data": {
+                                "bundle_sha": "abc123",
+                                "stage": "finalize",
+                                "error": "Capability failed: timed out",
+                            }
+                        }
+                    ]
+                }
+            if path == "/events":
+                return {"items": []}
+            raise AssertionError(path)
+
+    run = mod.run_phase(
+        Client(),
+        label="candidate",
+        repo="https://github.com/org/bundle.git",
+        ref="abc123",
+        case={"goal": "run", "task_env_ref": {}},
+        timeout_seconds=1,
+        poll_seconds=0,
+    )
+
+    assert run["status"] == "catastrophic_fail"
+    assert run["bundle_sha"] == "abc123"
+    assert run["failure"] == {
+        "stage": "finalize",
+        "error": "Capability failed: timed out",
+    }

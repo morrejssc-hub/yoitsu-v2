@@ -174,18 +174,20 @@ def run_phase(
         poll_seconds=poll_seconds,
     )
     completed = first_event_data(client, job_id=job_id, event_type="coordinator.job.completed")
+    failed = first_event_data(client, job_id=job_id, event_type="coordinator.job.failed")
     final_details = capability_details(client, job_id=job_id, name="factorio.final_save_ref")
     final_save_ref = None
     if final_details:
         final_save_ref = final_details.get("final_save_ref")
-    completed_sha = (completed or {}).get("bundle_sha")
+    terminal_event = completed or failed or {}
+    completed_sha = terminal_event.get("bundle_sha")
     status = classify_run_result(
         expected_bundle_ref=ref,
         completed_bundle_sha=completed_sha,
         final_save_ref=final_save_ref,
         terminal_state=terminal,
     )
-    return {
+    result = {
         "label": label,
         "task_id": task_id,
         "job_id": job_id,
@@ -195,6 +197,12 @@ def run_phase(
         "final_save_ref": final_save_ref,
         "status": status,
     }
+    if failed:
+        result["failure"] = {
+            "stage": failed.get("stage"),
+            "error": failed.get("error"),
+        }
+    return result
 
 
 def run_audit_phase(
