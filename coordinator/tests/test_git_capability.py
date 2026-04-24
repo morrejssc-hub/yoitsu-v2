@@ -33,6 +33,18 @@ def _load_git_fixture() -> ModuleType:
     return module
 
 
+def _load_real_bundle_git() -> ModuleType:
+    """Load the Factorio bundle's real git capability for focused tests."""
+    import importlib.util
+    cap_path = Path(__file__).parents[2] / "factorio-bundle" / "capabilities" / "git.py"
+    spec = importlib.util.spec_from_file_location("_factorio_bundle_git", str(cap_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load capability from {cap_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _init_repo(path: Path) -> pygit2.Repository:
     repo = pygit2.init_repository(str(path), initial_head="main")
     author = pygit2.Signature("Test User", "test@example.com")
@@ -56,6 +68,18 @@ def _pr_stub(**_: object) -> dict[str, str | int]:
         "number": 7,
         "html_url": "https://github.com/acme/target/pull/7",
         "node_id": "PR_kwDOAAABCD",
+    }
+
+
+def _auto_merge_stub(*_: object, **__: object) -> dict[str, object]:
+    return {
+        "pullRequest": {
+            "id": "PR_kwDOAAABCD",
+            "autoMergeRequest": {
+                "enabledAt": "2026-04-20T00:00:00Z",
+                "mergeMethod": "SQUASH",
+            },
+        }
     }
 
 
@@ -286,3 +310,186 @@ def test_git_checkout_work_branch_sets_head_for_unborn_repo(tmp_path: Path) -> N
     assert branch_name == "job/job-456"
     assert repo.head_is_unborn is True
     assert repo.lookup_reference("HEAD").target == "refs/heads/job/job-456"
+
+
+def test_real_git_setup_clones_and_checks_out_job_branch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    git = _load_real_bundle_git()
+    workspace = tmp_path / "workspace"
+
+    def fake_clone(remote_url: str, dest: str) -> Path:
+        assert remote_url == "git@github.com:acme/target.git"
+        assert Path(dest) == workspace
+        workspace.mkdir()
+        _init_repo(workspace)
+        return workspace
+
+    monkeypatch.setattr(git, "git_clone", fake_clone)
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni:9090",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        workspace_path=workspace,
+        role="worker",
+        workspace_repo="git@github.com:acme/target.git",
+    )
+
+    result = git.setup(ctx)
+
+    assert result.ok is True
+    assert len(result.events) == 1
+    evt = result.events[0]
+    assert evt.type == "coordinator.capability.completed"
+    assert evt.data["name"] == "git.cloned"
+    assert evt.data["branch"] == "job/job-123"
+    assert evt.data["workspace_sha"]
+    repo = pygit2.Repository(str(workspace))
+    assert repo.head.shorthand == "job/job-123"
+
+
+@pytest.mark.parametrize("role", ["worker", "implementer"])
+def test_real_git_finalize_pushes_branch_opens_pr_and_enables_auto_merge(
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+) -> None:
+    git = _load_real_bundle_git()
+    calls: dict[str, object] = {}
+
+    def fake_push(repo_path: Path, remote_url: str, *, branch: str) -> None:
+        calls["push"] = {
+            "repo_path": repo_path,
+            "remote_url": remote_url,
+            "branch": branch,
+        }
+
+    def fake_create_pull_request(**kwargs: object) -> dict[str, str | int]:
+        calls["pr"] = kwargs
+        return _pr_stub()
+
+    def fake_enable_auto_merge(pr_node_id: str, *, merge_method: str) -> dict[str, object]:
+        calls["auto_merge"] = {
+            "pr_node_id": pr_node_id,
+            "merge_method": merge_method,
+        }
+        return _auto_merge_stub()
+
+    monkeypatch.setattr(git, "git_push", fake_push)
+    monkeypatch.setattr(git, "read_head_sha", lambda _: "abcdef1234567890")
+    monkeypatch.setattr(git, "create_pull_request", fake_create_pull_request)
+    monkeypatch.setattr(git, "enable_pr_auto_merge", fake_enable_auto_merge)
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni:9090",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        workspace_path=Path("/target"),
+        role=role,
+        workspace_repo="git@github.com:acme/target.git",
+        agent_result=SimpleNamespace(summary="Automated summary"),
+    )
+
+    result = git.finalize(ctx)
+
+    assert result.ok is True
+    assert [event.data["name"] for event in result.events] == [
+        "git.pushed",
+        "git.pr_opened",
+        "git.auto_merge_enabled",
+    ]
+    assert calls["push"] == {
+        "repo_path": Path("/target"),
+        "remote_url": "git@github.com:acme/target.git",
+        "branch": "job/job-123",
+    }
+    assert calls["pr"] == {
+        "remote_url": "git@github.com:acme/target.git",
+        "head": "job/job-123",
+        "base": "main",
+        "title": "[job-123] Automated changes",
+        "body": "Automated summary",
+    }
+    assert calls["auto_merge"] == {
+        "pr_node_id": "PR_kwDOAAABCD",
+        "merge_method": "SQUASH",
+    }
+    assert result.events[0].data["branch"] == "job/job-123"
+    assert result.events[0].data["workspace_sha"] == "abcdef123456"
+    assert result.events[1].data["pr_url"] == "https://github.com/acme/target/pull/7"
+    assert result.events[1].data["pr_number"] == 7
+
+    from coordinator.main import _extract_pr_url
+
+    assert _extract_pr_url(result.events) == "https://github.com/acme/target/pull/7"
+
+
+def test_real_git_finalize_skips_push_for_non_publish_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git = _load_real_bundle_git()
+    monkeypatch.setattr(git, "git_push", lambda *_, **__: pytest.fail("unexpected push"))
+    monkeypatch.setattr(
+        git,
+        "create_pull_request",
+        lambda *_, **__: pytest.fail("unexpected PR creation"),
+    )
+    monkeypatch.setattr(
+        git,
+        "enable_pr_auto_merge",
+        lambda *_, **__: pytest.fail("unexpected auto-merge call"),
+    )
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni:9090",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        workspace_path=Path("/target"),
+        role="reviewer",
+        workspace_repo="git@github.com:acme/target.git",
+    )
+
+    result = git.finalize(ctx)
+
+    assert result.ok is True
+    assert len(result.events) == 1
+    evt = result.events[0]
+    assert evt.type == "coordinator.capability.completed"
+    assert evt.data["name"] == "git.push_skipped"
+    assert evt.data["role"] == "reviewer"
+
+
+def test_real_git_finalize_fails_when_auto_merge_api_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git = _load_real_bundle_git()
+
+    def fail_auto_merge(*_: object, **__: object) -> None:
+        raise RuntimeError("auto-merge disabled")
+
+    monkeypatch.setattr(git, "git_push", lambda *_, **__: None)
+    monkeypatch.setattr(git, "read_head_sha", lambda _: "abcdef1234567890")
+    monkeypatch.setattr(git, "create_pull_request", lambda **_: _pr_stub())
+    monkeypatch.setattr(git, "enable_pr_auto_merge", fail_auto_merge)
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni:9090",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        workspace_path=Path("/target"),
+        role="worker",
+        workspace_repo="git@github.com:acme/target.git",
+    )
+
+    result = git.finalize(ctx)
+
+    assert result.ok is False
+    assert result.error == "auto-merge disabled"
+    assert [event.data["name"] for event in result.events] == [
+        "git.pushed",
+        "git.pr_opened",
+        "git.auto_merge_failed",
+    ]
+    assert result.events[1].data["pr_url"] == "https://github.com/acme/target/pull/7"
+    assert result.events[2].type == "coordinator.capability.failed"
