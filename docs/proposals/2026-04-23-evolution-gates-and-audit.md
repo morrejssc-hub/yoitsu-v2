@@ -1,6 +1,6 @@
 # 提案：演化评估闸门（Audit Suite + Epoch）
 
-**状态**: ✅ v0 smoke 已完成 — **手工 audit 三段链路已跑通并产出真实报告；`bootstrap-base` 生产目标仍未通过；§4 及之后为目标设计草案，暂不实施**
+**状态**: ✅ v0 已完成 — **手工 audit 三段链路已跑通，并已产出第一次 `baseline_sha != candidate_sha` 的真实对比报告；`bootstrap-base` 生产目标仍未通过；§4 及之后为目标设计草案，暂不实施**
 **日期**: 2026-04-23
 **来源**: `docs/gptpro/03-§1`（演化评测边界文档）
 **依赖**:
@@ -23,6 +23,8 @@ Reviewer 指出 v1 的 contracts/state/runtime 改动与 `TODO.md §9` 的收敛
 进入下一轮实施的前提：v0 产出一份 `docs/reports/audit-YYYY-MM-DD.md`，里面至少有一次 baseline bundle sha 和 candidate bundle sha 在同一 audit case 上的对比结果，以及由此暴露出的"下一步真正需要的机制是什么"。
 
 **2026-04-24 更新**：该前提已在 smoke 级别满足。`bootstrap-base` 真实运行证明当前 bundle 尚不能完成 500 红瓶目标；随后新增较低门槛的 `bootstrap-smoke`，验证固定 save → worker 改图 → fresh final save → auditor 读取 save → report 的 v0 闭环已经可用。过程记录见 `docs/reports/evolution-audit-v0-process-2026-04-24.md`。
+
+**2026-04-24 连续运行更新**：`long-20260424-182103` 产出了第一次 `baseline_sha != candidate_sha` 的真实 audit 对比。baseline 为 `90be69a9522600d1b609d0f1c6b455906ac06e96`，candidate 为 `48f228f443461e69be9ab87caf2d478a3605234b`；两者在 `bootstrap-base` 上均未通过，`red_science_pack=0`、`must_complete=false`。报告见 `docs/reports/continuous-long-run-2026-04-24.md` 与 `docs/reports/audit-long-20260424-182103.md`。该结果完成 v0 手工 audit 的证据要求，但不触发 candidate promotion。
 
 ---
 
@@ -279,9 +281,11 @@ v0 当前按两层结论记录：
 - **tooling / plumbing**：已完成。`bundle_ref`、`task_env_ref`、S3 `final_save_ref`、auditor role、`run-audit.sh`、动态 metrics 报告、可重建部署路径都已跑通。
 - **真实运行记录**：已完成。`bootstrap-smoke` 报告为 `docs/reports/audit-2026-04-24-smoke.md`，baseline 与 candidate 均通过，`wooden_chest_count=1`、`must_complete=true`。
 - **生产型 audit 目标**：未完成。`bootstrap-base` 报告为 `docs/reports/audit-2026-04-24.md`，baseline 与 candidate 均完成基础设施链路，但语义指标 `red_science_pack=0`、`must_complete=false`。
+- **第一次差异化 audit**：已完成。`docs/reports/audit-long-20260424-182103.md` 记录了 `baseline_sha != candidate_sha` 的真实对比；baseline 和 candidate 均完成 run/audit plumbing，但 `bootstrap-base` 指标同为 fail，因此 candidate 未晋升。
 - **本轮暴露的实现缺口**：`case_id` 曾在 Trenni `task_env_ref` 合成时被白名单丢弃，导致 auditor 回退到默认 `bootstrap-base`；`factorio_server` 曾接受旧 save mtime，导致 final save ref 指向未更新的 bootstrap save。二者均已修复并由 smoke audit 验证。
+- **连续运行暴露的新缺口**：audit task 会被普通 observation threshold 计入并触发新的 optimizer/implementer 链路；后续需要隔离 audit run 与普通演化触发。
 
-因此，本提案的 v0 状态不再是"真实 audit 报告未完成"，而是"smoke 级 v0 已完成；下一步应在不新增 epoch/gate 机制的前提下逐步抬高 case 难度"。§4+ 仍保持草案状态。
+因此，本提案的 v0 状态不再是"真实 audit 报告未完成"，而是"手工三段式 audit 已完成，并已产生一次 baseline/candidate 差异化对比；下一步应在不新增 epoch/gate 机制的前提下逐步抬高 case 难度并隔离 audit 触发"。§4+ 仍保持草案状态。
 
 ---
 

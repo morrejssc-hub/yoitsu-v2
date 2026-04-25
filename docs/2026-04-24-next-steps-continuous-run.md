@@ -1,6 +1,6 @@
 # 下一步：连续运行 + 累积后再 audit
 
-**状态**: 临时 operator projection，非设计契约
+**状态**: ✅ 已完成 — 真实连续运行已产出 `baseline_sha != candidate_sha` 的 audit 报告；candidate 未晋升
 **日期**: 2026-04-24
 **关联**:
 - `docs/proposals/2026-04-23-evolution-gates-and-audit.md`（v0 smoke 已完成）
@@ -15,6 +15,23 @@
 2. **Audit 三段式 plumbing**：baseline run → candidate run → audit task → 报告产出、S3 artifact 传递、digest 校验、audit_tree_sha 独立追踪
 3. **两份真实报告**：`bootstrap-smoke` 通过，`bootstrap-base` 未通过
 4. **bundle 发布路径已收窄**：`factorio-bundle/capabilities/git.py` 当前走 `job/<id>` 分支 → PR → auto-merge；`factorio-bundle/.github/workflows/policy.yml` 阻止 PR 修改 `audit/` 和 `.github/`
+
+## 2026-04-24 完成记录
+
+本 operator projection 已由 `long-20260424-182103` 完成。过程与结论见：
+
+- `docs/reports/continuous-long-run-2026-04-24.md`
+- `docs/reports/audit-long-20260424-182103.md`
+- `docs/reports/audit-long-20260424-182103/bootstrap-base.json`
+
+实际结果：
+
+- 12 个 worker task 中 11 个完成，1 个在 bundle clone prepare 阶段遇到 transient SSL failure。
+- 第一轮 optimizer → implementer 成功把 bundle 从 `90be69a9522600d1b609d0f1c6b455906ac06e96` 推进到 `48f228f443461e69be9ab87caf2d478a3605234b`。
+- 手工 audit 完成了第一次 `baseline_sha != candidate_sha` 的真实对比。
+- baseline 和 candidate 都未通过 `bootstrap-base`：`red_science_pack=0`、`must_complete=false`。
+- candidate 未晋升，`last-audited-baseline.json` 不更新。
+- audit run 本身又触发了第二轮演化，bundle 后续推进到 `1f0a572`；这暴露出 audit task 需要隔离出普通 observation threshold。
 
 ## 两份报告的真实语义
 
@@ -104,7 +121,7 @@
 - 手工 revert 到 accepted baseline 或创建修复 PR 后继续跑；
 - 回退后重跑 `bootstrap-smoke`，确认 v0 plumbing 未坏。
 
-## 可验证的下一个里程碑
+## 可验证的下一个里程碑（已完成）
 
 不是"演化了 N 次"，而是：
 
@@ -120,9 +137,16 @@
 - candidate 是否被人工接受为新的 baseline；
 - 若未接受，回退方式与回退后的 smoke 结果。
 
-## 两份 proposal 的状态
+完成状态：
 
-- `2026-04-23-evolution-gates-and-audit.md`：v0 plumbing 已完成，保持现状。下一次 audit 运行自然成为"第一次差异化 audit"，不需要改提案。
+- `baseline_sha != candidate_sha`：已满足，见 `audit-long-20260424-182103.md`。
+- 指标差异：未出现改善；baseline 和 candidate 在 `bootstrap-base` 上同为 fail。
+- 人工接受：未接受，baseline projection 保持不变。
+- 回退：未执行强制回退；candidate 没有晋升，后续 bundle head 只作为未审计 head 继续存在。
+
+## 两份 proposal 的状态（完成后）
+
+- `2026-04-23-evolution-gates-and-audit.md`：v0 手工 audit 提案已完成到"第一次差异化 audit"证据层。`bootstrap-base` 仍未通过，§4+ 仍不实施。
 - `2026-04-24-lck-slow-audit-search.md`：继续 Draft，不实施。连续运行阶段会被动产生 LCK 想记录的东西（strategy family、trajectory），但先以 `evolution-log.jsonl` 的形式，不以 schema 形式。等到出现"指标差异显著但人读不懂方向"的 audit 报告时，LCK 的结构化需求才是真痛点。
 - `docs/design/github-pr-ingress.md` / audit 提案里的 branch + PR + CODEOWNERS 路径：本地 bundle 代码已有 PR + policy 形态；正式 promotion pipeline 仍需把 accepted baseline / audit decision 集成到 Pasloe 事件和 Trenni state。
 
