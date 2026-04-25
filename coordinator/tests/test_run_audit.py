@@ -62,6 +62,39 @@ def test_classify_run_result_requires_matching_bundle_and_save_ref() -> None:
     ) == "catastrophic_fail"
 
 
+def test_audit_outcome_treats_audit_fail_as_semantic_fail() -> None:
+    mod = _load_run_audit()
+
+    result = {
+        "runs": {
+            "baseline": {"status": "ok"},
+            "candidate": {"status": "ok"},
+        },
+        "audits": {
+            "baseline": {"status": "audit_fail", "pass": False},
+            "candidate": {"status": "audit_fail", "pass": False},
+        },
+    }
+
+    assert mod._audit_outcome(result) == "fail"
+
+
+def test_audit_outcome_keeps_infra_invalid_for_bad_run() -> None:
+    mod = _load_run_audit()
+
+    result = {
+        "runs": {
+            "baseline": {"status": "infra_invalid"},
+            "candidate": {"status": "ok"},
+        },
+        "audits": {
+            "candidate": {"status": "audit_fail", "pass": False},
+        },
+    }
+
+    assert mod._audit_outcome(result) == "infra_invalid"
+
+
 def test_submit_task_omits_workspace_repo_noise() -> None:
     mod = _load_run_audit()
 

@@ -327,7 +327,7 @@ def _audit_outcome(result: dict[str, Any]) -> str:
     baseline = audits.get("baseline") or {}
     if candidate.get("status") == "infra_invalid" or baseline.get("status") == "infra_invalid":
         return "infra_invalid"
-    if candidate.get("status") == "ok" and baseline.get("status") == "ok":
+    if baseline.get("status") in ("ok", "audit_fail") and candidate.get("status") in ("ok", "audit_fail"):
         return "pass" if candidate.get("pass") else "fail"
     return "infra_invalid"
 

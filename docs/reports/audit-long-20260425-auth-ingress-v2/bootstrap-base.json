@@ -1,0 +1,93 @@
+{
+  "audit_tree_sha": "6325ea153e0eb13587f7ef1233d4b63ae546492f",
+  "audits": {
+    "baseline": {
+      "audit_result": {
+        "artifact_ref": {
+          "digest": "sha256:816c288eef1d26103505d12e525c40badd5445ab93d0544f7c4cfd353ec8b120",
+          "size": 260,
+          "uri": "s3://yoitsu/factorio/audit/bootstrap-base/bded7a64-0f7b-5f2c-b9a9-a95d08f64743.json"
+        },
+        "case_id": "bootstrap-base",
+        "failures": [
+          "red_science_pack=0 below minimum 500",
+          "must_complete is false"
+        ],
+        "metrics": {
+          "game_tick": 0,
+          "must_complete": false,
+          "red_science_pack": 0
+        },
+        "pass": false,
+        "suite_version": 0
+      },
+      "bundle_sha": "90be69a9522600d1b609d0f1c6b455906ac06e96",
+      "job_id": "bded7a64-0f7b-5f2c-b9a9-a95d08f64743",
+      "label": "baseline",
+      "pass": false,
+      "status": "audit_fail",
+      "task_id": "audit-check-baseline-997f848a",
+      "terminal_state": "completed"
+    },
+    "candidate": {
+      "audit_result": {
+        "artifact_ref": {
+          "digest": "sha256:816c288eef1d26103505d12e525c40badd5445ab93d0544f7c4cfd353ec8b120",
+          "size": 260,
+          "uri": "s3://yoitsu/factorio/audit/bootstrap-base/b9ed9b68-c2f8-5de8-babe-2139d953326c.json"
+        },
+        "case_id": "bootstrap-base",
+        "failures": [
+          "red_science_pack=0 below minimum 500",
+          "must_complete is false"
+        ],
+        "metrics": {
+          "game_tick": 0,
+          "must_complete": false,
+          "red_science_pack": 0
+        },
+        "pass": false,
+        "suite_version": 0
+      },
+      "bundle_sha": "90be69a9522600d1b609d0f1c6b455906ac06e96",
+      "job_id": "b9ed9b68-c2f8-5de8-babe-2139d953326c",
+      "label": "candidate",
+      "pass": false,
+      "status": "audit_fail",
+      "task_id": "audit-check-candidate-06ac8ff2",
+      "terminal_state": "completed"
+    }
+  },
+  "case_id": "bootstrap-base",
+  "runs": {
+    "baseline": {
+      "bundle_sha": "90be69a9522600d1b609d0f1c6b455906ac06e96",
+      "expected_bundle_sha": "90be69a9522600d1b609d0f1c6b455906ac06e96",
+      "final_save_ref": {
+        "digest": "sha256:56f6934d067be9b0591adb0180765d872a6df2f896151e2a187acbf79137247d",
+        "size": 649013,
+        "uri": "s3://yoitsu/factorio/final-saves/audit-baseline-09d15c34/fac546df-78dc-51c6-b6b5-e81f3ab12d89.zip"
+      },
+      "job_id": "fac546df-78dc-51c6-b6b5-e81f3ab12d89",
+      "label": "baseline",
+      "status": "ok",
+      "task_id": "audit-baseline-09d15c34",
+      "terminal_state": "completed"
+    },
+    "candidate": {
+      "bundle_sha": "6680e8c908f1827dd03049381d91936f570ce87e",
+      "expected_bundle_sha": "6680e8c908f1827dd03049381d91936f570ce87e",
+      "final_save_ref": {
+        "digest": "sha256:2499f828ecef236b0fc0f173c763ba53623b4e60302fe6e5eeb59b695b9f9580",
+        "size": 629076,
+        "uri": "s3://yoitsu/factorio/final-saves/audit-candidate-386ea94e/181fdc0c-6952-5695-99fa-50bf790717cd.zip"
+      },
+      "job_id": "181fdc0c-6952-5695-99fa-50bf790717cd",
+      "label": "candidate",
+      "status": "ok",
+      "task_id": "audit-candidate-386ea94e",
+      "terminal_state": "completed"
+    }
+  },
+  "suite_version": 0
+}
