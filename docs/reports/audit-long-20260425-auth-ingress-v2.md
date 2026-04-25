@@ -18,6 +18,34 @@
 - The measured `bootstrap-base` metrics are unchanged across the two refs: `red_science_pack=0`, `must_complete=false`, `game_tick=0`.
 - The first attempt for this run used the older `7b2715285f094a01525c42893cb94ddd1dc64e60` smoke baseline and produced `infra_invalid`; that ref does not satisfy the current bootstrap-base audit plumbing. This v2 report uses the previous bootstrap-base-compatible ref `90be69a9522600d1b609d0f1c6b455906ac06e96` as baseline.
 
+## Failure Investigation
+
+Follow-up diagnostic task:
+
+- task: `diagnose-audit-fail-4b9b2343`
+- job: `918a7663-6a1f-5051-a0e4-c0c986e15a9e`
+- pod: `yoitsu-918a7663-6a1`
+- terminal state: `completed`
+- summary: `Iteration limit reached`
+
+The diagnostic task did not emit a clean final report, but its event trace and the audited worker traces point to the same root cause: the Factorio world did not advance beyond tick 0. The auditors later observed `game_tick=0`, `red_science_pack=0`, and `must_complete=false` in both final saves, so no production time elapsed in the audited state.
+
+Key evidence from the worker traces:
+
+- Baseline and candidate workers both started from a fresh save with `game.tick=0`.
+- The save had no active player and no player-force production entities: `players=0`, `player_entities=0`, and zero burner drills, furnaces, inserters, belts, labs, and science packs.
+- Early helper calls such as `require("scripts.query_game_state")` failed because RCON `/c` cannot `require` bundle scripts outside `control.lua` parsing.
+- Baseline spent many turns discovering the filesystem and script-loading limitations, then placed some drills, furnaces, inserters, and assembling machines shortly before iteration limit. It did not finish a working production chain or advance time.
+- Candidate spent many turns discovering technology and recipe state. It correctly found that `electronics`, `steam-power`, and `automation-science-pack` were zero-cost bootstrap research, researched them, and identified the recipe requirements. Its final planned multi-line build command failed with `Unknown command "c local"` because the RCON command was formatted as a multi-line `/c` block.
+- Both run phases ended by iteration limit and then saved the map. The final saves were valid artifacts, but they represented a world that had not ticked and had not produced red science.
+
+Most likely cause:
+
+The audit failure is primarily a runtime/procedure problem, not proof that the candidate made the bundle worse. The worker lacks a reliable primitive for "unpause or advance the simulation until production completes", and it spends too much of its limited loop budget discovering Factorio/RCON mechanics. The no-player bootstrap state likely keeps the server paused or otherwise non-progressing, and neither worker established a robust time-advance step before final save.
+
 ## Next
 - Do not promote `6680e8c908f1827dd03049381d91936f570ce87e` from this audit; it does not improve the `bootstrap-base` target.
 - Keep the corrected Pasloe event outcome as `fail` so the evolution projection stops recommending this candidate for audit.
+- Add a Factorio helper or capability primitive for `advance_ticks(n)` / `wait_until(condition, max_ticks)` and make audit/worker runs explicitly unpause or otherwise advance simulation time when no players are connected.
+- Add a stable RCON helper for multi-line Lua so generated `/c` blocks do not fail as `Unknown command "c local"`.
+- Tighten the `bootstrap-base` worker prompt around a fixed sequence: inspect save, unlock zero-cost bootstrap tech, build the minimal line, advance ticks, then query science count.
