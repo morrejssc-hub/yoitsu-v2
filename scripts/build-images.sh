@@ -33,6 +33,10 @@ podman build -f coordinator/Dockerfile -t localhost/yoitsu-v2-coordinator:${IMAG
 echo ">>> Building runner..."
 podman build -f runner/Dockerfile -t localhost/yoitsu-v2-runner:${IMAGE_TAG} .
 
+# Ingress - GitHub webhook receiver
+echo ">>> Building ingress..."
+podman build -f ingress/Dockerfile -t localhost/yoitsu-v2-ingress:${IMAGE_TAG} .
+
 cleanup_old_images
 
 echo "=== Build complete ==="
@@ -40,7 +44,7 @@ podman images | grep yoitsu-v2
 
 if [ -n "$PUSH" ]; then
     echo "=== Pushing images ==="
-    for img in pasloe coordinator runner; do
+    for img in pasloe coordinator runner ingress; do
         podman push localhost/yoitsu-v2-${img}:${IMAGE_TAG} ${PUSH}/yoitsu-v2-${img}:${IMAGE_TAG}
     done
 fi

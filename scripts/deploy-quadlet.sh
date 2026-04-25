@@ -178,6 +178,38 @@ ensure_pasloe_env() {
     log "Seeding pasloe.env"
     cp "$repo_root"/deploy/quadlet/pasloe.env.example "$dst"
   fi
+
+  ensure_env_line "$dst" "PASLOE_SOURCE_REGISTRATION_KEY" "change-me-registration-key"
+  ensure_env_line "$dst" "PASLOE_SOURCE_KEY_SECRET" "change-me-source-key-secret"
+}
+
+ensure_ingress_env() {
+  local dst="${config_dir}/ingress.env"
+  local local_env="${repo_root}/.env"
+  local value
+
+  if [[ ! -f "$dst" ]]; then
+    log "Seeding ingress.env"
+    cp "$repo_root"/deploy/quadlet/ingress.env.example "$dst"
+  fi
+
+  ensure_env_line "$dst" "PASLOE_URL" "http://127.0.0.1:8080"
+
+  value="$(read_first_env_value \
+    "PASLOE_SOURCE_REGISTRATION_KEY" "$dst" "$local_env" "${config_dir}/pasloe.env" || true)"
+  if [[ -n "$value" ]]; then
+    upsert_env_line "$dst" "PASLOE_SOURCE_REGISTRATION_KEY" "$value"
+  fi
+
+  value="$(read_first_env_value "GITHUB_WEBHOOK_SECRET" "$dst" "$local_env" || true)"
+  if [[ -n "$value" ]]; then
+    upsert_env_line "$dst" "GITHUB_WEBHOOK_SECRET" "$value"
+  fi
+
+  value="$(read_first_env_value "GITHUB_WEBHOOK_ALLOWED_REPO" "$dst" "$local_env" || true)"
+  if [[ -n "$value" ]]; then
+    upsert_env_line "$dst" "GITHUB_WEBHOOK_ALLOWED_REPO" "$value"
+  fi
 }
 
 port_available() {
@@ -248,11 +280,8 @@ ensure_trenni_env() {
   local openai_api_key
   local runner_llm_base
   local runner_llm_model
-  local pasloe_source_registration_key
 
   openai_api_key="$(read_first_env_value "OPENAI_API_KEY" "$local_env" "$legacy_env" || true)"
-  pasloe_source_registration_key="$(read_first_env_value \
-    "PASLOE_SOURCE_REGISTRATION_KEY" "$dst" "$local_env" "${config_dir}/pasloe.env" || true)"
   runner_llm_base="$(read_first_env_value "RUNNER_LLM_API_BASE" "$local_env" "$legacy_env" || true)"
   if [[ -z "$runner_llm_base" ]]; then
     runner_llm_base="$(read_first_env_value "OPENAI_BASE_URL" "$local_env" "$legacy_env" || true)"
@@ -261,9 +290,6 @@ ensure_trenni_env() {
 
   if [[ -n "$openai_api_key" ]]; then
     upsert_env_line "$dst" "OPENAI_API_KEY" "$openai_api_key"
-  fi
-  if [[ -n "$pasloe_source_registration_key" ]]; then
-    upsert_env_line "$dst" "PASLOE_SOURCE_REGISTRATION_KEY" "$pasloe_source_registration_key"
   fi
   if [[ -n "$runner_llm_base" ]]; then
     upsert_env_line "$dst" "TRENNI_RUNNER_LLM_BASE" "$runner_llm_base"
@@ -286,6 +312,15 @@ ensure_trenni_env() {
     value="$(read_first_env_value "$key" "$local_env" "$legacy_env" || true)"
     if [[ -n "$value" ]]; then
       upsert_env_line "$dst" "$key" "$value"
+    fi
+  done
+
+  for key in PASLOE_PUSH_KEY_TRENNI PASLOE_PUSH_KEY_COORDINATOR PASLOE_PUSH_KEY_RUNNER; do
+    value="$(read_first_env_value "$key" "$dst" "$local_env" "$legacy_env" || true)"
+    if [[ -n "$value" ]]; then
+      upsert_env_line "$dst" "$key" "$value"
+    else
+      ensure_env_line "$dst" "$key" "change-me-${key,,}"
     fi
   done
 }
@@ -374,11 +409,12 @@ build_images_if_requested() {
 }
 
 start_stack() {
-  log "Starting yoitsu-v2 pod units, Pasloe stack, and native Trenni service"
+  log "Starting yoitsu-v2 pod units, Pasloe stack, ingress, and native Trenni service"
   systemctl --user start \
     yoitsu-v2-pod.service \
     yoitsu-v2-postgres.service \
     yoitsu-v2-pasloe.service \
+    yoitsu-v2-ingress.service \
     yoitsu-v2-trenni.service
 }
 
@@ -445,6 +481,7 @@ main() {
   ensure_podman_socket_dropin
   ensure_postgres_env
   ensure_pasloe_env
+  ensure_ingress_env
   stop_existing_units
   remove_project_runtime
   build_images_if_requested
@@ -457,6 +494,7 @@ main() {
   clear_pasloe_state
   start_stack
   wait_for_http "Pasloe" "http://127.0.0.1:8080/health" 120
+  wait_for_http "Ingress" "http://127.0.0.1:8090/health" 120
   wait_for_http "Trenni" "http://127.0.0.1:${trenni_port}/health" 120
   show_status
 }

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
-from dataclasses import dataclass
 
 from loguru import logger
 
@@ -22,30 +22,8 @@ from trenni.orchestrator import Orchestrator
 from trenni.state import project_evolution
 
 
-@dataclass(frozen=True)
-class _PasloeSourceSpec:
-    source_id: str
-    metadata: dict
-    allowed_type_prefixes: list[str]
-
-
-_INTERNAL_PASLOE_SOURCES = (
-    _PasloeSourceSpec(
-        source_id="trenni",
-        metadata={"component": "trenni"},
-        allowed_type_prefixes=["trenni.", "supervisor.", "orchestrator."],
-    ),
-    _PasloeSourceSpec(
-        source_id="coordinator",
-        metadata={"component": "coordinator"},
-        allowed_type_prefixes=["coordinator."],
-    ),
-    _PasloeSourceSpec(
-        source_id="runner",
-        metadata={"component": "runner"},
-        allowed_type_prefixes=["agent."],
-    ),
-)
+_REQUIRED_PASLOE_SOURCE_IDS = ("trenni", "coordinator", "runner")
+_NO_CHECKPOINT = object()
 
 
 class ControlPlane:
@@ -56,6 +34,7 @@ class ControlPlane:
         self._last_checkpoint_ts: float = 0.0
         self._last_watchdog_ts: float = 0.0
         self._paused = threading.Event()  # set = paused, clear = running
+        self._startup_cursor: str | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle control — called from API thread
@@ -79,33 +58,50 @@ class ControlPlane:
         logger.info(f"ControlPlane resumed: {reason}")
         self._emit_lifecycle(EventTypes.TRENNI_CONTROL_PLANE_RESUMED, reason=reason)
 
-    def _emit_lifecycle(self, event_type: str, reason: str = "") -> None:
+    def _emit_lifecycle(self, event_type: str, reason: str = "", *, fatal: bool = False) -> str:
         state = self._tm.state
         try:
-            self._pasloe.append_event(event_type, data=event_data(TrenniControlPlaneData(
+            return self._pasloe.append_event(event_type, data=event_data(TrenniControlPlaneData(
                 reason=reason,
                 tasks_known=len(state.tasks),
                 jobs_known=len(state.jobs),
             )))
         except Exception as exc:
+            if fatal:
+                raise
             logger.warning(f"Failed to emit {event_type}: {exc}")
+            return ""
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     def rebuild_state(self) -> None:
-        """Rebuild state from checkpoint (if available) + incremental replay."""
+        """Rebuild state from checkpoint + incremental replay.
+
+        Startup is checkpoint-bound: if no checkpoint exists, this process is a
+        fresh instance and starts from empty state at the current startup cursor.
+        It does not replay old Pasloe history.
+        """
         cursor = self._load_checkpoint()
-        logger.info(f"Rebuilding state from event log (cursor={cursor!r})…")
-        total = 0
-        while True:
-            events, next_cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
-            self._tm.replay(events)
-            total += len(events)
-            cursor = next_cursor
-            if not cursor:
-                break
+        if cursor is _NO_CHECKPOINT:
+            self._tm.deserialize_state({})
+            self._tm.state.cursor = self._startup_cursor
+            logger.info(
+                "No checkpoint found; treating this as a fresh Trenni start "
+                f"(cursor={self._startup_cursor!r})"
+            )
+            total = 0
+        else:
+            logger.info(f"Rebuilding state from checkpoint cursor={cursor!r}…")
+            total = 0
+            while True:
+                events, next_cursor = self._pasloe.poll_events(cursor=cursor, limit=500)
+                self._tm.replay(events)
+                total += len(events)
+                cursor = next_cursor
+                if not cursor:
+                    break
         state = self._tm.state
         logger.info(
             f"State rebuilt: {len(state.tasks)} tasks, "
@@ -141,30 +137,30 @@ class ControlPlane:
                 )
                 time.sleep(backoff)
 
-    def _load_checkpoint(self) -> str | None:
-        """Try to restore state from the latest checkpoint event. Returns cursor or None."""
+    def _load_checkpoint(self) -> str | None | object:
+        """Restore the latest checkpoint and return its cursor.
+
+        Missing checkpoint means fresh startup. Lookup/load failures are fatal:
+        falling back to a full historical replay would violate startup semantics.
+        """
         try:
             ckpt = self._pasloe.find_latest_event(EventTypes.TRENNI_CHECKPOINT_WRITTEN)
         except Exception as exc:
-            logger.warning(f"Checkpoint lookup failed, doing full replay: {exc}")
-            return None
+            raise RuntimeError(f"checkpoint lookup failed: {exc}") from exc
         if not ckpt:
-            logger.info("No checkpoint found, full replay from start")
-            return None
+            return _NO_CHECKPOINT
         try:
             payload = ckpt.get("data") or {}
             state_data = json.loads(payload["state_json"])
             self._tm.deserialize_state(state_data)
-            cursor = payload.get("cursor")
+            cursor = payload.get("cursor") or self._event_cursor(ckpt)
             events_seen = payload.get("events_seen", "?")
             logger.info(
                 f"Loaded checkpoint: cursor={cursor!r} events_seen={events_seen}"
             )
             return cursor
         except Exception as exc:
-            logger.warning(f"Checkpoint load failed ({exc}), falling back to full replay")
-            self._tm.deserialize_state({})
-            return None
+            raise RuntimeError(f"checkpoint load failed: {exc}") from exc
 
     # ------------------------------------------------------------------
     # Container API forwarding — Coordinator requests arrive here and are
@@ -238,13 +234,7 @@ class ControlPlane:
 
     def run(self) -> None:
         """Main event loop. Blocks forever."""
-        self._register_internal_pasloe_sources()
-        self._emit_lifecycle(EventTypes.TRENNI_CONTROL_PLANE_STARTED, reason="startup")
-        self._emit_lifecycle(
-            EventTypes.TRENNI_CONTROL_PLANE_INITED,
-            reason="pasloe_sources_registered",
-        )
-        self._rebuild_with_retry()
+        self._startup()
         logger.info("Trenni ControlPlane running")
 
         while True:
@@ -254,35 +244,77 @@ class ControlPlane:
                 logger.error(f"ControlPlane tick error: {exc}")
             time.sleep(self._settings.poll_interval_seconds)
 
-    def _register_internal_pasloe_sources(self) -> dict[str, str]:
-        """Register and rotate internal Pasloe sources for this Trenni start."""
+    def _startup(self) -> None:
+        """One-shot startup sequence before the active tick loop begins."""
+        self._configure_pasloe_push_keys_from_env()
+        started_id = self._emit_lifecycle(
+            EventTypes.TRENNI_CONTROL_PLANE_STARTED,
+            reason="startup",
+            fatal=True,
+        )
+        self._startup_cursor = self._find_lifecycle_cursor(
+            EventTypes.TRENNI_CONTROL_PLANE_STARTED,
+            started_id,
+        )
+        self._rebuild_with_retry()
+        self._write_checkpoint(fatal=True)
+        self._emit_lifecycle(
+            EventTypes.TRENNI_CONTROL_PLANE_INITED,
+            reason="checkpoint_written",
+            fatal=True,
+        )
+
+    def _configure_pasloe_push_keys_from_env(self) -> dict[str, str]:
+        """Read internal source push keys from environment and pass them down."""
         keys: dict[str, str] = {}
-        for spec in _INTERNAL_PASLOE_SOURCES:
-            if spec.source_id == "trenni":
-                key = self._pasloe.register_source(
-                    metadata=spec.metadata,
-                    allowed_type_prefixes=spec.allowed_type_prefixes,
-                )
-            else:
-                client = PasloeClient(self._settings.pasloe_url, source_id=spec.source_id)
-                try:
-                    key = client.register_source(
-                        metadata=spec.metadata,
-                        allowed_type_prefixes=spec.allowed_type_prefixes,
-                    )
-                finally:
-                    client.close()
-            if key:
-                keys[spec.source_id] = key
-                env_name = f"PASLOE_PUSH_KEY_{spec.source_id.upper().replace('-', '_')}"
-                os.environ[env_name] = key
+        missing: list[str] = []
+        for source_id in _REQUIRED_PASLOE_SOURCE_IDS:
+            env_name = self._push_key_env_name(source_id)
+            key = os.environ.get(env_name, "")
+            if not key:
+                missing.append(env_name)
+                continue
+            keys[source_id] = key
+        if missing:
+            raise RuntimeError(
+                "Missing required Pasloe push key environment variables: "
+                + ", ".join(missing)
+            )
         if hasattr(self._tm, "configure_pasloe_push_keys"):
             self._tm.configure_pasloe_push_keys(keys)
-        logger.info(
-            "Registered Pasloe internal sources: "
-            + ", ".join(sorted(keys))
-        )
+        logger.info("Loaded Pasloe internal source push keys from environment")
         return keys
+
+    @staticmethod
+    def _push_key_env_name(source_id: str) -> str:
+        normalized = re.sub(r"[^A-Za-z0-9]", "_", source_id).upper()
+        return f"PASLOE_PUSH_KEY_{normalized}"
+
+    def _find_lifecycle_cursor(self, event_type: str, event_id: str) -> str | None:
+        if not event_id:
+            return None
+        try:
+            event = self._pasloe.find_latest_event(event_type)
+        except Exception as exc:
+            raise RuntimeError(f"failed to resolve startup cursor: {exc}") from exc
+        if not event:
+            raise RuntimeError(f"failed to resolve startup cursor: {event_type} not found")
+        if event.get("id") != event_id:
+            logger.warning(
+                f"Resolved latest {event_type} id={event.get('id')} but startup emitted id={event_id}"
+            )
+        ts = event.get("ts")
+        if not ts:
+            raise RuntimeError(f"failed to resolve startup cursor: {event_type} has no ts")
+        return self._event_cursor(event)
+
+    @staticmethod
+    def _event_cursor(event: dict) -> str:
+        ts = event.get("ts")
+        event_id = event.get("id")
+        if not ts or not event_id:
+            raise RuntimeError("event cannot be used as cursor without ts and id")
+        return f"{ts}|{event_id}"
 
     # ------------------------------------------------------------------
     # Internal
@@ -364,7 +396,7 @@ class ControlPlane:
         except Exception as exc:
             logger.warning(f"Failed to emit {event_type} for pod {pod_id}: {exc}")
 
-    def _write_checkpoint(self) -> None:
+    def _write_checkpoint(self, *, fatal: bool = False) -> None:
         assert not self._tm._pending_emissions, "checkpoint must be written with empty emission queue"
         t0 = time.perf_counter()
         try:
@@ -384,6 +416,8 @@ class ControlPlane:
             )
             logger.info(f"Checkpoint written: size={size_bytes}B duration={duration_ms}ms")
         except Exception as exc:
+            if fatal:
+                raise
             logger.warning(f"Checkpoint write failed: {exc}")
             try:
                 self._pasloe.append_event(

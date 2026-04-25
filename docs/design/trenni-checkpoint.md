@@ -17,15 +17,16 @@ Checkpoint 解决两个问题：
 
 1. 调 `PasloeClient.find_latest_event("trenni.checkpoint.written")`。
 2. 如果 checkpoint 可用，`Orchestrator.deserialize_state(state_json)`，并从 checkpoint cursor 之后拉事件。
-3. 如果 checkpoint 缺失或反序列化失败，回退从头 replay。
-4. 分页调用 `Orchestrator.replay(events)`。
-5. replay 完成后调用 `emit_pending_task_creations()` 补齐 crash window。
+3. 如果 checkpoint 缺失，视为全新实例，从空状态开始，不回放旧 Pasloe 历史。
+4. 如果 checkpoint 查找或反序列化失败，启动失败；不回退从头 replay。
+5. 分页调用 `Orchestrator.replay(events)`。
+6. replay 完成后调用 `emit_pending_task_creations()` 补齐 crash window。
 
-Checkpoint 是提速起点，不是新的事实源。事件流仍是唯一真相。
+Checkpoint 是恢复边界，不是新的事实源。事件流仍是唯一真相；但在无 checkpoint 的启动路径中，Trenni 明确放弃追溯旧历史，避免长期事件流导致冷启动成本失控。
 
 ## 3. 写入语义
 
-周期由 `TRENNI_CHECKPOINT_INTERVAL_SECONDS` 控制，默认 60 秒。写入前要求 Orchestrator emission queue 为空。
+周期由 `TRENNI_CHECKPOINT_INTERVAL_SECONDS` 控制，默认 60 秒。写入前要求 Orchestrator emission queue 为空。每次进程启动时，`trenni.control_plane.started` 成功写入后会先完成 checkpoint 恢复/新建，再写一条启动 checkpoint；只有这条 checkpoint 写入成功后才 emit `trenni.control_plane.inited` 并进入 tick loop。
 
 事件：
 

@@ -8,70 +8,120 @@ import re
 import httpx
 from fastapi import FastAPI, HTTPException, Request, status
 
-from yoitsu_contracts.events import EventTypes, IngressGithubReceivedData
-
 app = FastAPI(title="Yoitsu Ingress")
 
-_GITHUB_PR_URL_PATTERNS = (
-    re.compile(r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/(?P<number>\d+)(?:/.*)?$"),
-    re.compile(r"^https://api\.github\.com/repos/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pulls/(?P<number>\d+)(?:/.*)?$"),
-)
+_PUSH_KEY_CACHE: dict[str, str] = {}
 
 
-def _normalize_pr_url(pr_url: str) -> str:
-    pr_url = pr_url.strip()
-    for pattern in _GITHUB_PR_URL_PATTERNS:
-        match = pattern.match(pr_url)
-        if match:
-            return (
-                f"https://github.com/{match.group('owner')}/"
-                f"{match.group('repo')}/pull/{match.group('number')}"
-            )
-    return pr_url
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
 
 
-def _map_event(event_name: str, payload: dict, delivery_id: str) -> dict | None:
-    data = None
-    if event_name == "pull_request":
-        pr = payload.get("pull_request") or {}
-        pr_url = _normalize_pr_url(pr.get("html_url") or pr.get("url") or "")
-        head_sha = (pr.get("head") or {}).get("sha") or ""
-        if payload.get("action") == "closed" and pr_url:
-            data = {"kind": "pr_merged" if pr.get("merged") else "pr_abandoned", "pr_url": pr_url, "head_sha": head_sha}
-    elif event_name == "check_suite":
-        suite = payload.get("check_suite") or {}
-        prs = suite.get("pull_requests") or []
-        if payload.get("action") == "completed" and suite.get("conclusion") == "failure" and len(prs) == 1:
-            pr_url = _normalize_pr_url(prs[0].get("html_url") or prs[0].get("url") or "")
-            if pr_url:
-                data = {"kind": "ci_failed", "pr_url": pr_url, "head_sha": suite.get("head_sha") or "", "failure_excerpt": suite.get("conclusion") or "failure"}
-    if data is None:
-        return None
-    return {
-        "source_id": "ingress.github-webhook",
-        "type": EventTypes.INGRESS_GITHUB_RECEIVED,
-        "data": IngressGithubReceivedData(**data, github_event=event_name, delivery_id=delivery_id).model_dump(exclude_none=False),
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def _source_id() -> str:
+    return _env("GITHUB_WEBHOOK_SOURCE_ID", "github-main")
+
+
+def _normalized_source_env(source_id: str) -> str:
+    normalized = re.sub(r"[^A-Za-z0-9]", "_", source_id).upper()
+    return f"PASLOE_PUSH_KEY_{normalized}"
+
+
+def _configured_push_key(source_id: str) -> str:
+    return (
+        _env(_normalized_source_env(source_id))
+        or _env("PASLOE_GITHUB_PUSH_KEY")
+    )
+
+
+def _source_metadata() -> dict[str, str]:
+    metadata = {
+        "component": "ingress",
+        "kind": "github_webhook",
+        "github_secret": _github_secret(),
+        "base_branch": _env("GITHUB_WEBHOOK_BASE_BRANCH", "main"),
     }
+    allowed_repo = _env("GITHUB_WEBHOOK_ALLOWED_REPO")
+    if allowed_repo:
+        metadata["allowed_repo"] = allowed_repo
+    return metadata
+
+
+def _github_secret() -> str:
+    secret = _env("GITHUB_WEBHOOK_SECRET")
+    if not secret:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GitHub webhook secret is not configured")
+    return secret
+
+
+async def _source_push_key(client: httpx.AsyncClient, source_id: str) -> str:
+    cached = _PUSH_KEY_CACHE.get(source_id)
+    if cached:
+        return cached
+
+    configured = _configured_push_key(source_id)
+    if configured:
+        _PUSH_KEY_CACHE[source_id] = configured
+        return configured
+
+    registration_key = _env("PASLOE_SOURCE_REGISTRATION_KEY")
+    if not registration_key:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Pasloe source registration key is not configured")
+
+    response = await client.post(
+        "/sources",
+        json={
+            "source_id": source_id,
+            "metadata": _source_metadata(),
+            "allowed_event_types": ["evolution.candidate.produced"],
+            "allowed_type_prefixes": [],
+        },
+        headers={"Authorization": f"Bearer {registration_key}"},
+    )
+    if response.status_code >= 400:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Pasloe source registration failed")
+
+    push_key = str(response.json().get("push_key") or "")
+    if not push_key:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Pasloe source registration returned no push key")
+    _PUSH_KEY_CACHE[source_id] = push_key
+    os.environ[_normalized_source_env(source_id)] = push_key
+    return push_key
+
+
+def _verify_github_signature(body: bytes, signature: str) -> None:
+    expected = "sha256=" + hmac.new(_github_secret().encode(), body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
 
 
 @app.post("/github/webhook", status_code=status.HTTP_202_ACCEPTED)
 async def github_webhook(request: Request) -> dict[str, str]:
     body = await request.body()
-    secret = os.environ["GITHUB_WEBHOOK_SECRET"]
-    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, request.headers.get("x-hub-signature-256", "")):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
+    _verify_github_signature(body, request.headers.get("x-hub-signature-256", ""))
 
-    event = _map_event(
-        request.headers.get("x-github-event", ""),
-        await request.json(),
-        request.headers.get("x-github-delivery", ""),
-    )
-    if event is None:
-        return {"status": "ignored"}
+    source_id = _source_id()
+    pasloe_url = _env("PASLOE_URL")
+    if not pasloe_url:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Pasloe URL is not configured")
 
-    async with httpx.AsyncClient(base_url=os.environ["PASLOE_URL"].rstrip("/")) as client:
-        response = await client.post("/events", json=event)
+    async with httpx.AsyncClient(base_url=pasloe_url.rstrip("/")) as client:
+        push_key = await _source_push_key(client, source_id)
+        response = await client.post(
+            f"/webhooks/github/{source_id}",
+            content=body,
+            headers={
+                "Authorization": f"Bearer {push_key}",
+                "Content-Type": request.headers.get("content-type", "application/json"),
+                "X-Hub-Signature-256": request.headers.get("x-hub-signature-256", ""),
+                "X-GitHub-Event": request.headers.get("x-github-event", ""),
+                "X-GitHub-Delivery": request.headers.get("x-github-delivery", ""),
+            },
+        )
     if response.status_code >= 400:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Pasloe forwarding failed")
     return {"status": "forwarded"}

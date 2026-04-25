@@ -74,7 +74,7 @@ Supervisor 内部成功启动 Pod 时通过 Orchestrator 提供的 emit callback
 Replay 由 ControlPlane 驱动：
 
 1. 尝试加载最近的 `trenni.checkpoint.written`。
-2. 从 checkpoint cursor 之后增量 poll，或无 checkpoint 时从头 poll。
+2. 从 checkpoint cursor 之后增量 poll；无 checkpoint 时视为全新空状态，不回放旧历史。
 3. 调 `Orchestrator.replay(events)`，期间 suppress emission。
 4. replay 完成后补发缺失的 `orchestrator.task.created`。
 

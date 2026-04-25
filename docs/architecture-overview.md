@@ -65,7 +65,9 @@ Agent 循环，运行在 Pod 内的工作容器中。LLM → 工具调用 → �
 
 ### ingress
 
-GitHub webhook 接收器。校验签名后转发为 `ingress.github.received` 事件到 Pasloe。
+GitHub webhook 接收器。校验 GitHub 签名后，使用 Pasloe source push key 将原始
+payload 转发到 Pasloe `/webhooks/github/{source_id}`；Pasloe 再把符合条件的
+merge webhook 写成 canonical `evolution.candidate.produced`。
 
 ### deploy
 

@@ -51,7 +51,7 @@ Smoke scripts require a running Pasloe + Trenni. Set `GITHUB_TOKEN` for HTTPS gi
 
 1. **Pasloe**: see `deploy/README.md`
 2. **Trenni**: see `docs/design/trenni-host-deploy.md` (host deployment)
-3. **Ingress**: standalone FastAPI app, requires `GITHUB_WEBHOOK_SECRET` + `PASLOE_URL`
+3. **Ingress**: standalone FastAPI app, requires `GITHUB_WEBHOOK_SECRET` + `PASLOE_URL` + Pasloe source registration or push-key env
 4. **Monitor**: standalone FastAPI app with SSE stream at `/stream`
 
 ## Environment

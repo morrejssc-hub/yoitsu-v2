@@ -120,6 +120,7 @@ def test_start_stack_starts_core_units(tmp_path: Path) -> None:
     assert "yoitsu-v2-pod.service" in call_log
     assert "yoitsu-v2-postgres.service" in call_log
     assert "yoitsu-v2-pasloe.service" in call_log
+    assert "yoitsu-v2-ingress.service" in call_log
     assert "yoitsu-v2-trenni.service" in call_log
 
 

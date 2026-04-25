@@ -34,12 +34,21 @@ Coordinator 会从 capability finalize 返回的 canonical 事件中识别 PR：
 
 `ingress` 服务当前处理 GitHub webhook：
 
-- `pull_request.closed` 映射为 `pr_merged` 或 `pr_abandoned`。
-- `check_suite.completed` 且 conclusion 为 `failure`，在唯一 PR 可识别时映射为 `ci_failed`。
-- 所有有效 webhook 转成 `ingress.github.received` 后转发 Pasloe `/events`。
 - webhook 签名使用 `GITHUB_WEBHOOK_SECRET` 校验，Pasloe 地址来自 `PASLOE_URL`。
+- ingress 使用 `GITHUB_WEBHOOK_SOURCE_ID` 注册/选择 Pasloe source，metadata 中写入
+  `kind=github_webhook`、`github_secret`、`allowed_repo`、`base_branch`。
+- 如果环境里没有 `PASLOE_PUSH_KEY_<SOURCE_ID>` / `PASLOE_GITHUB_PUSH_KEY`，
+  ingress 会用 `PASLOE_SOURCE_REGISTRATION_KEY` 向 Pasloe `/sources` 注册并取得
+  source push key。
+- 有效 GitHub payload 会原样转发到 Pasloe `/webhooks/github/{source_id}`，并附带
+  `Authorization: Bearer <source_push_key>`；Pasloe 负责把
+  `pull_request.closed && merged=true && base.ref=<base_branch>` 直写为
+  `evolution.candidate.produced`。
+- ingress 不再写 `ingress.github.received`。历史事件仍可 replay，但新 GitHub merge
+  信号以 canonical `evolution.*` 事件为准。
 
-Orchestrator 会维护 PR URL 到 job 的索引。收到 `ingress.github.received` 后，如果 PR URL 能匹配已知 job：
+历史 `ingress.github.received` 事件 replay 时，Orchestrator 会维护 PR URL 到 job 的索引。
+如果 PR URL 能匹配已知 job：
 
 - emit `orchestrator.pr.updated`；
 - `kind=pr_merged` 且 task 尚未结束时，会把对应 task 标记为 completed；
@@ -70,6 +79,10 @@ GitHub Actions workflow、repository settings、required checks 属于具体 wor
 - `GITHUB_TOKEN` 或 `GIT_TOKEN`: GitHub API / HTTPS git 凭据。
 - `GITHUB_WEBHOOK_SECRET`: ingress webhook HMAC secret。
 - `PASLOE_URL`: ingress 转发目标。
+- `PASLOE_SOURCE_REGISTRATION_KEY`: ingress 首次注册/轮转 GitHub webhook source 时使用。
+- `GITHUB_WEBHOOK_SOURCE_ID`: Pasloe source id，默认 `github-main`。
+- `GITHUB_WEBHOOK_ALLOWED_REPO`: 允许写入 candidate 的仓库，例如 `morrejssc-hub/factorio-bundle`。
+- `GITHUB_WEBHOOK_BASE_BRANCH`: 允许写入 candidate 的 base branch，默认 `main`。
 
 ## 4. Taskplane 迁移结论
 

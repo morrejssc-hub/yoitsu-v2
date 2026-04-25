@@ -45,6 +45,13 @@
 - `reports/alignment-2026-04-23.md`: 文档/代码对齐记录。
 - `reports/phase1-smoke-test-fix-report.md`: Phase 1 smoke test 排障报告。
 
+## 草案提案
+
+`proposals/` 下的文档是待评估输入，不是当前契约：
+
+- `proposals/2026-04-24-git-forge-gitea-support.md`: GitHub + 本机 Gitea 多来源支持草案。
+- `proposals/2026-04-24-lck-slow-audit-search.md`: 慢 audit 环境下的 LCK 搜索组织草案。
+
 ## 已删除或吸收
 
 - `coordinator-main-decouple.md`: 内容已经落到当前 Coordinator / Trenni 分层实现和事件契约。

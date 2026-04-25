@@ -70,7 +70,7 @@ source.type.step
 | 事件 | 说明 |
 |---|---|
 | `trenni.control_plane.started` | ControlPlane 进程启动并已获得 Trenni source 写入权限 |
-| `trenni.control_plane.inited` | 内部 Pasloe sources 已注册/轮转，Coordinator/Runner key 已注入运行环境 |
+| `trenni.control_plane.inited` | checkpoint 恢复/新建已完成，且本次启动 checkpoint 已写入；之后开始正常 tick |
 | `trenni.control_plane.paused` | 暂停 tick loop |
 | `trenni.control_plane.resumed` | 恢复 tick loop |
 | `trenni.control_plane.terminated` | 正常终止，当前保留契约 |
