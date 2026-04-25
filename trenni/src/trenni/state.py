@@ -80,6 +80,126 @@ class TrenniState:
     cursor: str | None = None
 
 
+@dataclass
+class EvolutionAuditRecord:
+    baseline_sha: str
+    candidate_sha: str
+    audit_tree_sha: str
+    case_id: str
+    audit_task_id: str
+    audit_report_path: str
+    outcome: str
+
+
+@dataclass
+class EvolutionState:
+    accepted_baseline_sha: str | None = None
+    latest_candidate_sha: str | None = None
+    last_audit: EvolutionAuditRecord | None = None
+    unreviewed_head_sha: str | None = None
+    recommended_audit_candidate_sha: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "accepted_baseline_sha": self.accepted_baseline_sha,
+            "latest_candidate_sha": self.latest_candidate_sha,
+            "last_audit": self.last_audit.__dict__ if self.last_audit else None,
+            "unreviewed_head_sha": self.unreviewed_head_sha,
+            "recommended_audit_candidate_sha": self.recommended_audit_candidate_sha,
+        }
+
+
+class EvolutionProjection:
+    """Read-only projection for evolution audit facts."""
+
+    _EVENT_TYPES = frozenset({
+        "evolution.baseline.accepted",
+        "evolution.candidate.produced",
+        "evolution.audit.compared",
+        "evolution.candidate.rejected",
+    })
+
+    def __init__(self) -> None:
+        self._accepted_baseline_sha: str | None = None
+        self._latest_candidate_sha: str | None = None
+        self._produced_candidates: list[str] = []
+        self._produced_seen: set[str] = set()
+        self._covered: set[str] = set()
+        self._last_audit: EvolutionAuditRecord | None = None
+
+    def apply(self, event: dict) -> None:
+        event_type = event.get("type", "")
+        if event_type not in self._EVENT_TYPES:
+            return
+        data = event.get("data") or {}
+
+        if event_type == "evolution.baseline.accepted":
+            bundle_sha = _sha_or_none(data.get("bundle_sha"))
+            if bundle_sha:
+                self._accepted_baseline_sha = bundle_sha
+                self._covered.add(bundle_sha)
+            return
+
+        if event_type == "evolution.candidate.produced":
+            child_sha = _sha_or_none(data.get("child_sha"))
+            if child_sha:
+                self._latest_candidate_sha = child_sha
+                if child_sha not in self._produced_seen:
+                    self._produced_candidates.append(child_sha)
+                    self._produced_seen.add(child_sha)
+            return
+
+        if event_type == "evolution.audit.compared":
+            candidate_sha = _sha_or_none(data.get("candidate_sha"))
+            baseline_sha = _sha_or_none(data.get("baseline_sha")) or ""
+            if candidate_sha:
+                self._covered.add(candidate_sha)
+            self._last_audit = EvolutionAuditRecord(
+                baseline_sha=baseline_sha,
+                candidate_sha=candidate_sha or "",
+                audit_tree_sha=str(data.get("audit_tree_sha") or ""),
+                case_id=str(data.get("case_id") or ""),
+                audit_task_id=str(data.get("audit_task_id") or ""),
+                audit_report_path=str(data.get("audit_report_path") or ""),
+                outcome=str(data.get("outcome") or ""),
+            )
+            return
+
+        if event_type == "evolution.candidate.rejected":
+            candidate_sha = _sha_or_none(data.get("candidate_sha"))
+            if candidate_sha:
+                self._covered.add(candidate_sha)
+
+    def state(self) -> EvolutionState:
+        recommended = next(
+            (sha for sha in reversed(self._produced_candidates) if sha not in self._covered),
+            None,
+        )
+        return EvolutionState(
+            accepted_baseline_sha=self._accepted_baseline_sha,
+            latest_candidate_sha=self._latest_candidate_sha,
+            last_audit=self._last_audit,
+            unreviewed_head_sha=recommended,
+            recommended_audit_candidate_sha=recommended,
+        )
+
+
+def project_evolution(events: list[dict]) -> EvolutionState:
+    projection = EvolutionProjection()
+    for event in events:
+        projection.apply(event)
+    return projection.state()
+
+
+def _sha_or_none(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    if len(value) == 40 and all(ch in "0123456789abcdef" for ch in value):
+        return value
+    return None
+
+
 # Events that update task.last_job_activity_ts (any job lifecycle signal)
 _JOB_ACTIVITY_EVENTS = frozenset({
     "supervisor.job.queued",
@@ -108,6 +228,14 @@ _ANALYZER_DIAGNOSTICS = frozenset({
     "coordinator.stage.failed",
     "supervisor.job.crashed",
 })
+
+
+def counts_toward_observation(event: dict) -> bool:
+    """Return whether an analyzer result should increment evolution observations."""
+    if event.get("type") != "coordinator.analyzer.result":
+        return False
+    data = event.get("data") or {}
+    return data.get("audit_run") is not True
 
 
 def apply(state: TrenniState, event: dict) -> TrenniState:
@@ -312,9 +440,7 @@ def apply(state: TrenniState, event: dict) -> TrenniState:
                 state.jobs[job_id]._seen_events.add("agent.job.failed")
                 _apply_terminal_synthesis(state, job_id)
 
-        case _ if (
-            event_type == "coordinator.analyzer.result"
-        ):
+        case _ if counts_toward_observation(event):
             job_id = data.get("job_id", "")
             # Find bundle_url from job
             bundle_url = ""

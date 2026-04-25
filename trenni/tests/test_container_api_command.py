@@ -37,6 +37,15 @@ class _FakeControlPlane:
         )
         return "container-1"
 
+    def get_evolution_state(self) -> dict:
+        return {
+            "accepted_baseline_sha": "a" * 40,
+            "latest_candidate_sha": "b" * 40,
+            "last_audit": None,
+            "unreviewed_head_sha": "b" * 40,
+            "recommended_audit_candidate_sha": "b" * 40,
+        }
+
 
 def _body() -> container_api.StartContainerRequest:
     return container_api.StartContainerRequest(
@@ -86,3 +95,13 @@ def test_require_pod_rejects_unknown_token() -> None:
         raised = exc
     assert raised is not None
     assert raised.status_code == 401
+
+
+def test_evolution_state_forwards_to_control_plane() -> None:
+    fake = _FakeControlPlane()
+    container_api.init(fake)
+
+    resp = asyncio.run(container_api.evolution_state())
+
+    assert resp["accepted_baseline_sha"] == "a" * 40
+    assert resp["recommended_audit_candidate_sha"] == "b" * 40

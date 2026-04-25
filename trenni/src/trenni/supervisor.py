@@ -40,6 +40,7 @@ class Supervisor:
         self._agent_image = agent_image
         self._default_llm_model = default_llm_model
         self._default_llm_base = default_llm_base
+        self._pasloe_push_keys: dict[str, str] = {}
         # Per-pod bearer tokens. Coordinator receives its token via POD_TOKEN
         # env; container_api uses resolve_pod_by_token() for inbound auth.
         # In-memory only — Trenni crash means all pods die anyway.
@@ -140,6 +141,10 @@ class Supervisor:
     def resolve_pod_by_token(self, token: str) -> str | None:
         """Reverse-lookup the pod_id for a bearer token. None on miss."""
         return self._token_to_pod.get(token)
+
+    def configure_pasloe_push_keys(self, keys: dict[str, str]) -> None:
+        """Install per-source Pasloe push keys for child containers."""
+        self._pasloe_push_keys = dict(keys)
 
     # ------------------------------------------------------------------
     # Internal helpers.
@@ -244,6 +249,10 @@ class Supervisor:
             env["TASK_ENV_REF"] = json.dumps(job.task_env_ref, sort_keys=True)
         if self._default_llm_base:
             env["OPENAI_BASE_URL"] = self._default_llm_base
+        if self._pasloe_push_keys.get("coordinator"):
+            env["PASLOE_PUSH_KEY_COORDINATOR"] = self._pasloe_push_keys["coordinator"]
+        if self._pasloe_push_keys.get("runner"):
+            env["PASLOE_PUSH_KEY_RUNNER"] = self._pasloe_push_keys["runner"]
 
         for key in (
             "OPENAI_API_KEY",

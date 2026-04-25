@@ -62,6 +62,27 @@ def test_trigger_task_env_emitted_in_task_created():
     assert data["task_env_ref"]["case_id"] == "bootstrap-smoke"
 
 
+def test_trigger_task_env_preserves_audit_run_flag():
+    orch = _make_orchestrator()
+    event = {
+        "type": "trigger.manual.received",
+        "id": "evt-audit",
+        "ts": "2026-04-23T10:00:00Z",
+        "data": {
+            "task_id": "task-audit",
+            "goal": "audit goal",
+            "bundle_url": "https://github.com/org/bundle",
+            "role": "worker",
+            "task_env": {"audit_run": True, "case_id": "bootstrap-base"},
+        },
+    }
+
+    orch.process_events([event])
+    task_created = [e for e in orch.drain_emissions() if e[0] == "orchestrator.task.created"]
+
+    assert task_created[0][1]["task_env_ref"]["audit_run"] is True
+
+
 def test_bundle_ref_emitted_and_copied_to_root_job():
     orch = _make_orchestrator()
     event = {

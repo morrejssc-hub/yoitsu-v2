@@ -9,6 +9,7 @@ from trenni.control_plane import ControlPlane
 class _FakePasloe:
     def __init__(self) -> None:
         self.emitted: list[tuple[str, dict]] = []
+        self.registered: list[dict] = []
 
     def append_event(self, event_type: str, *, data: dict) -> str:
         self.emitted.append((event_type, data))
@@ -20,8 +21,9 @@ class _FakePasloe:
     def find_latest_event(self, type_: str):
         return None
 
-    def register_source(self, **_):
-        pass
+    def register_source(self, **kwargs):
+        self.registered.append(kwargs)
+        return "psk_trenni"
 
 
 class _FakeOrchestrator:
@@ -31,6 +33,7 @@ class _FakeOrchestrator:
         self._pending_emissions: list = []
         self._events_seen = 0
         self._pending_bundle_envs: set[str] = set()
+        self.pasloe_push_keys: dict[str, str] = {}
 
     def replay(self, events): pass
     def process_events(self, events): pass
@@ -44,6 +47,7 @@ class _FakeOrchestrator:
     def pending_bundle_envs(self) -> set[str]: return self._pending_bundle_envs.copy()
     def mark_bundle_env_loaded(self, bundle_url: str) -> None: self._pending_bundle_envs.discard(bundle_url)
     def register_bundle_env(self, bundle_url: str, task_environment: dict) -> None: pass
+    def configure_pasloe_push_keys(self, keys: dict[str, str]) -> None: self.pasloe_push_keys = dict(keys)
 
     def launch_ready_jobs(self):
         self.launches += 1
@@ -110,3 +114,39 @@ def test_double_resume_idempotent():
     cp.resume()
     cp.resume()
     assert sum(1 for t, _ in pasloe.emitted if t == "trenni.control_plane.resumed") == 1
+
+
+def test_register_internal_pasloe_sources_rotates_and_exports_keys(monkeypatch):
+    cp, pasloe, orch = _make_cp()
+    created: list[tuple[str, dict]] = []
+
+    class FakeClient:
+        def __init__(self, base_url: str, source_id: str) -> None:
+            self.source_id = source_id
+
+        def register_source(self, **kwargs) -> str:
+            created.append((self.source_id, kwargs))
+            return f"psk_{self.source_id}"
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("trenni.control_plane.PasloeClient", FakeClient)
+
+    keys = cp._register_internal_pasloe_sources()
+
+    assert keys == {
+        "trenni": "psk_trenni",
+        "coordinator": "psk_coordinator",
+        "runner": "psk_runner",
+    }
+    assert orch.pasloe_push_keys == keys
+    assert pasloe.registered[0]["allowed_type_prefixes"] == [
+        "trenni.",
+        "supervisor.",
+        "orchestrator.",
+    ]
+    assert created == [
+        ("coordinator", {"metadata": {"component": "coordinator"}, "allowed_type_prefixes": ["coordinator."]}),
+        ("runner", {"metadata": {"component": "runner"}, "allowed_type_prefixes": ["agent."]}),
+    ]

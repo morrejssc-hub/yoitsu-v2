@@ -69,7 +69,8 @@ source.type.step
 
 | 事件 | 说明 |
 |---|---|
-| `trenni.control_plane.started` | ControlPlane 完成 rebuild 并开始运行 |
+| `trenni.control_plane.started` | ControlPlane 进程启动并已获得 Trenni source 写入权限 |
+| `trenni.control_plane.inited` | 内部 Pasloe sources 已注册/轮转，Coordinator/Runner key 已注入运行环境 |
 | `trenni.control_plane.paused` | 暂停 tick loop |
 | `trenni.control_plane.resumed` | 恢复 tick loop |
 | `trenni.control_plane.terminated` | 正常终止，当前保留契约 |
@@ -123,6 +124,15 @@ source.type.step
 | `agent.tool.result` | 工具调用结果，payload 含 `kind` |
 
 Runner 当前只暴露 `spawn_job`。`agent.task.requested` / `spawn_task` 是已舍弃的临时决策，不再属于当前契约。
+
+### Evolution Audit
+
+| 事件 | 说明 |
+|---|---|
+| `evolution.baseline.accepted` | 人工接受某个 bundle SHA 为当前 baseline |
+| `evolution.candidate.produced` | bundle head 产生了一个待 audit candidate；本阶段不接 GitHub webhook，仅保留契约和投影处理 |
+| `evolution.audit.compared` | 一次 baseline vs candidate audit 已完成，报告和 JSON 产物已写出 |
+| `evolution.candidate.rejected` | 人工拒绝某个 candidate；`audit.compared outcome=fail` 不自动等价于 rejected |
 
 ## 4. 关键 Payload
 

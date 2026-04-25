@@ -147,3 +147,34 @@ def test_observation_threshold_uses_event_config_snapshot(monkeypatch) -> None:
     }
 
 
+def test_audit_run_observation_does_not_trigger_threshold(monkeypatch) -> None:
+    orch = Orchestrator(_settings(), _FakeSupervisor())
+    bundle_url = "https://github.com/example/factorio-bundle.git"
+    orch.state.tasks["t1"] = TaskState(task_id="t1", goal="g", bundle_url=bundle_url)
+    add_job_to_state(
+        orch.state,
+        job_id="j1",
+        task_id="t1",
+        role="worker",
+        bundle_url=bundle_url,
+        workspace_repo=bundle_url,
+        goal="g",
+    )
+    orch.state.bundle_observations[bundle_url] = 2
+    spawned: list[str] = []
+    monkeypatch.setattr(orch, "_spawn_review_task", lambda url: spawned.append(url))
+
+    orch.process_events([{
+        "id": "evt-audit-observation",
+        "type": "coordinator.analyzer.result",
+        "ts": "2026-01-01T00:00:00+00:00",
+        "data": {
+            "job_id": "j1",
+            "audit_run": True,
+            "observation_config": {"accumulate": 2, "cooldown_minutes": 0},
+        },
+    }])
+
+    assert spawned == []
+    assert orch.state.bundle_observations[bundle_url] == 2
+

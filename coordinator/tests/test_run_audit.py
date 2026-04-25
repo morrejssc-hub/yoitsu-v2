@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -84,6 +85,7 @@ def test_submit_task_omits_workspace_repo_noise() -> None:
     )
 
     assert "workspace_repo" not in client.data
+    assert client.data["task_env"]["audit_run"] is True
 
 
 def test_current_tree_sha_reads_audit_tree(monkeypatch, tmp_path: Path) -> None:
@@ -115,7 +117,16 @@ cases:
     )
     run_calls: list[str] = []
 
-    monkeypatch.setattr(mod, "Pasloe", lambda url: object())
+    class Client:
+        def __init__(self) -> None:
+            self.events = []
+
+        def append_event(self, event_type, data):
+            self.events.append((event_type, data))
+            return {"id": "evt"}
+
+    client = Client()
+    monkeypatch.setattr(mod, "Pasloe", lambda url: client)
     monkeypatch.setattr(mod, "current_tree_sha", lambda path, ref: "audit-tree")
 
     def fake_run_phase(client, *, label, **kwargs):
@@ -148,6 +159,7 @@ cases:
     assert rc == 1
     assert run_calls == ["baseline", "candidate"]
     assert (tmp_path / "reports" / f"audit-{mod.dt.date.today().isoformat()}.md").exists()
+    assert client.events == []
 
 
 def test_run_phase_preserves_failed_job_bundle_sha(monkeypatch) -> None:
@@ -210,7 +222,11 @@ cases:
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(mod, "Pasloe", lambda url: object())
+    class Client:
+        def append_event(self, event_type, data):
+            return {"id": "evt"}
+
+    monkeypatch.setattr(mod, "Pasloe", lambda url: Client())
     monkeypatch.setattr(mod, "current_tree_sha", lambda path, ref: "audit-tree")
     monkeypatch.setattr(
         mod,
@@ -240,6 +256,69 @@ cases:
     assert rc == 1
     assert (tmp_path / "reports" / "audit-2026-04-24-smoke.md").exists()
     assert (tmp_path / "reports" / "audit-2026-04-24-smoke" / "bootstrap-smoke.json").exists()
+
+
+def test_run_audit_phase_marks_auditor_task_as_audit_run(monkeypatch) -> None:
+    mod = _load_run_audit()
+
+    class Client:
+        def __init__(self) -> None:
+            self.data = None
+
+        def post_event(self, data):
+            self.data = data
+
+    client = Client()
+    monkeypatch.setattr(mod, "wait_for_job", lambda *args, **kwargs: ("job-audit", "completed"))
+    monkeypatch.setattr(
+        mod,
+        "capability_details",
+        lambda *args, **kwargs: {"pass": True, "metrics": {}},
+    )
+    monkeypatch.setattr(
+        mod,
+        "first_event_data",
+        lambda *args, **kwargs: {"bundle_sha": "a" * 40},
+    )
+
+    mod.run_audit_phase(
+        client,
+        label="candidate",
+        audit_repo="repo",
+        audit_ref="a" * 40,
+        case={"id": "bootstrap-base", "task_env_ref": {}},
+        final_save_ref={"uri": "s3://save", "digest": "sha256:x", "size": 1},
+        timeout_seconds=1,
+        poll_seconds=0,
+    )
+
+    assert client.data["task_env"]["audit_run"] is True
+    assert client.data["task_env"]["case_id"] == "bootstrap-base"
+
+
+def test_resolve_ref_args_reads_trenni_projection(monkeypatch) -> None:
+    mod = _load_run_audit()
+    baseline = "a" * 40
+    candidate = "b" * 40
+    args = SimpleNamespace(
+        baseline_ref=None,
+        candidate_ref=None,
+        bundle_repo="git@github.com:org/bundle.git",
+        trenni_url="http://trenni",
+    )
+    monkeypatch.setattr(
+        mod,
+        "get_evolution_state",
+        lambda url: {
+            "accepted_baseline_sha": baseline,
+            "recommended_audit_candidate_sha": candidate,
+        },
+    )
+
+    assert mod._resolve_ref_args(args) == (
+        f"git@github.com:org/bundle.git@{baseline}",
+        f"git@github.com:org/bundle.git@{candidate}",
+    )
 
 
 def test_markdown_report_uses_dynamic_metric_columns(tmp_path: Path) -> None:

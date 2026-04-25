@@ -10,7 +10,10 @@ class CoordinatorEmitter:
     def __init__(self, pasloe_url: str, source_id: str) -> None:
         self._client = PasloeClient(pasloe_url, source_id=source_id)
         if pasloe_url:
-            self._client.register_source(metadata={"component": "coordinator"})
+            self._client.register_source(
+                metadata={"component": "coordinator"},
+                allowed_type_prefixes=["coordinator."],
+            )
 
     def emit(self, event_type: str, data: dict) -> str:
         """Emit an event to Pasloe. Returns event id."""

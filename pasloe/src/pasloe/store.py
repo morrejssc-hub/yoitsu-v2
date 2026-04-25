@@ -13,6 +13,9 @@ from ulid import ULID
 from pasloe.models import EventRecord, IngressRecord, SourceRecord
 
 
+_UNSET = object()
+
+
 def _new_id() -> str:
     return str(ULID())
 
@@ -36,16 +39,78 @@ async def upsert_source(
     *,
     source_id: str,
     metadata: dict | None = None,
+    push_key_hash: str | None | object = _UNSET,
+    allowed_event_types: list[str] | object = _UNSET,
+    allowed_type_prefixes: list[str] | object = _UNSET,
+    enabled: bool | object = _UNSET,
 ) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    insert_push_key_hash = None if push_key_hash is _UNSET else push_key_hash
+    insert_allowed_event_types = [] if allowed_event_types is _UNSET else allowed_event_types
+    insert_allowed_type_prefixes = [] if allowed_type_prefixes is _UNSET else allowed_type_prefixes
+    insert_enabled = True if enabled is _UNSET else enabled
+    values = {
+        "id": source_id,
+        "metadata_": metadata or {},
+        "push_key_hash": insert_push_key_hash,
+        "enabled": insert_enabled,
+        "allowed_event_types": insert_allowed_event_types,
+        "allowed_type_prefixes": insert_allowed_type_prefixes,
+        "updated_at": now,
+    }
+    update_values = {
+        SourceRecord.metadata_: metadata or {},
+        SourceRecord.updated_at: now,
+    }
+    if push_key_hash is not _UNSET:
+        update_values[SourceRecord.push_key_hash] = push_key_hash
+    if enabled is not _UNSET:
+        update_values[SourceRecord.enabled] = enabled
+    if allowed_event_types is not _UNSET:
+        update_values[SourceRecord.allowed_event_types] = allowed_event_types
+    if allowed_type_prefixes is not _UNSET:
+        update_values[SourceRecord.allowed_type_prefixes] = allowed_type_prefixes
+
     stmt = (
         pg_insert(SourceRecord)
-        .values(id=source_id, metadata_=metadata or {})
+        .values(**values)
         .on_conflict_do_update(
             index_elements=[SourceRecord.id],
-            set_={SourceRecord.metadata_: metadata or {}},
+            set_=update_values,
         )
     )
     await db.execute(stmt)
+
+
+async def get_source(db: AsyncSession, source_id: str) -> SourceRecord | None:
+    return await db.get(SourceRecord, source_id)
+
+
+async def get_source_by_push_key_hash(
+    db: AsyncSession,
+    push_key_hash: str,
+) -> SourceRecord | None:
+    result = await db.execute(
+        select(SourceRecord).where(SourceRecord.push_key_hash == push_key_hash)
+    )
+    return result.scalar_one_or_none()
+
+
+async def find_event_by_delivery(
+    db: AsyncSession,
+    *,
+    source_id: str,
+    type_: str,
+    delivery_id: str,
+) -> EventRecord | None:
+    result = await db.execute(
+        select(EventRecord)
+        .where(EventRecord.source_id == source_id)
+        .where(EventRecord.type == type_)
+        .where(EventRecord.data["delivery_id"].as_string() == delivery_id)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +125,9 @@ async def append_event(
     data: dict,
 ) -> tuple[str, datetime.datetime]:
     """Insert one event + optional domain detail in one flush. Returns (id, ts)."""
-    await upsert_source(db, source_id=source_id)
+    source = await get_source(db, source_id)
+    if source is None:
+        raise ValueError(f"source is not registered: {source_id}")
 
     event_id = _new_id()
     record = EventRecord(

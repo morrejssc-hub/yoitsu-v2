@@ -93,6 +93,7 @@ class EventTypes:
 
     # Trenni ControlPlane lifecycle
     TRENNI_CONTROL_PLANE_STARTED = "trenni.control_plane.started"
+    TRENNI_CONTROL_PLANE_INITED = "trenni.control_plane.inited"
     TRENNI_CONTROL_PLANE_PAUSED = "trenni.control_plane.paused"
     TRENNI_CONTROL_PLANE_RESUMED = "trenni.control_plane.resumed"
     TRENNI_CONTROL_PLANE_TERMINATED = "trenni.control_plane.terminated"
@@ -146,6 +147,12 @@ class EventTypes:
     AGENT_LLM_RESPONSE = "agent.llm.response"
     AGENT_TOOL_CALLED = "agent.tool.called"
     AGENT_TOOL_RESULT = "agent.tool.result"
+
+    # Evolution audit facts
+    EVOLUTION_BASELINE_ACCEPTED = "evolution.baseline.accepted"
+    EVOLUTION_CANDIDATE_PRODUCED = "evolution.candidate.produced"
+    EVOLUTION_AUDIT_COMPARED = "evolution.audit.compared"
+    EVOLUTION_CANDIDATE_REJECTED = "evolution.candidate.rejected"
 
 
 # ---------------------------------------------------------------------------
@@ -283,8 +290,85 @@ class CoordinatorAnalyzerData(BaseModel):
     duration_ms: int = 0
     output: dict = {}         # result 用
     error: str = ""           # failed 用
+    audit_run: bool = False
 
     model_config = {"extra": "allow"}
+
+
+def _validate_sha(value: str, field_name: str) -> str:
+    if len(value) != 40 or any(ch not in "0123456789abcdefABCDEF" for ch in value):
+        raise ValueError(f"{field_name} must be a 40-character git sha")
+    return value.lower()
+
+
+class EvolutionBaselineAcceptedData(BaseModel):
+    bundle_sha: str
+    prior_baseline_sha: str | None = None
+    audit_report_path: str | None = None
+    decided_by: str
+
+    model_config = {"extra": "allow"}
+
+    @model_validator(mode="after")
+    def validate_shas(self) -> "EvolutionBaselineAcceptedData":
+        self.bundle_sha = _validate_sha(self.bundle_sha, "bundle_sha")
+        if self.prior_baseline_sha:
+            self.prior_baseline_sha = _validate_sha(self.prior_baseline_sha, "prior_baseline_sha")
+        return self
+
+
+class EvolutionCandidateProducedData(BaseModel):
+    parent_sha: str | None = None
+    child_sha: str
+    producer_role: str = ""
+    producer_job_id: str = ""
+    pr_url: str | None = None
+    merge_method: str | None = None
+
+    model_config = {"extra": "allow"}
+
+    @model_validator(mode="after")
+    def validate_shas(self) -> "EvolutionCandidateProducedData":
+        if self.parent_sha:
+            self.parent_sha = _validate_sha(self.parent_sha, "parent_sha")
+        self.child_sha = _validate_sha(self.child_sha, "child_sha")
+        return self
+
+
+EvolutionAuditOutcome = Literal["pass", "fail", "infra_invalid"]
+
+
+class EvolutionAuditComparedData(BaseModel):
+    baseline_sha: str
+    candidate_sha: str
+    audit_tree_sha: str
+    case_id: str
+    audit_task_id: str
+    audit_report_path: str
+    outcome: EvolutionAuditOutcome
+
+    model_config = {"extra": "allow"}
+
+    @model_validator(mode="after")
+    def validate_shas(self) -> "EvolutionAuditComparedData":
+        self.baseline_sha = _validate_sha(self.baseline_sha, "baseline_sha")
+        self.candidate_sha = _validate_sha(self.candidate_sha, "candidate_sha")
+        self.audit_tree_sha = _validate_sha(self.audit_tree_sha, "audit_tree_sha")
+        return self
+
+
+class EvolutionCandidateRejectedData(BaseModel):
+    candidate_sha: str
+    reason: str
+    decided_by: str
+    audit_task_id: str | None = None
+
+    model_config = {"extra": "allow"}
+
+    @model_validator(mode="after")
+    def validate_shas(self) -> "EvolutionCandidateRejectedData":
+        self.candidate_sha = _validate_sha(self.candidate_sha, "candidate_sha")
+        return self
 
 
 # --- Coordinator job failed payload ---

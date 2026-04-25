@@ -578,9 +578,7 @@ def main() -> None:
         cfg = CoordinatorConfig()
         # Fail-fast if required POD_* env vars are missing
         cfg.validate_pod_env()
-        emitter = CoordinatorEmitter(
-            cfg.pasloe_url, source_id=f"coordinator-{cfg.job_id[:8]}"
-        )
+        emitter = CoordinatorEmitter(cfg.pasloe_url, source_id="coordinator")
 
         bundle_path = Path(cfg.bundle_volume)
         workspace_path = Path(cfg.target_volume)
@@ -675,7 +673,7 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
     if cfg.llm_base:
         env["OPENAI_BASE_URL"] = cfg.llm_base
 
-    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GIT_TOKEN"):
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GIT_TOKEN", "PASLOE_PUSH_KEY_RUNNER"):
         val = os.environ.get(key)
         if val:
             env[key] = val
@@ -756,7 +754,7 @@ def _run_post_success(
         return
 
     # Fetch all events for this job (used by analyzers + idempotency check)
-    client = PasloeClient(cfg.pasloe_url, source_id=f"coordinator-{cfg.job_id[:8]}")
+    client = PasloeClient(cfg.pasloe_url, source_id="coordinator")
     try:
         events = client.get_all_job_events(cfg.job_id) if cfg.pasloe_url else []
     except Exception as exc:
@@ -818,6 +816,7 @@ def _run_post_success(
                 "job_id": cfg.job_id,
                 "name": analyzer_name,
                 "bundle_sha": bundle_sha,
+                "audit_run": bool((cfg.task_env_ref or {}).get("audit_run")),
                 "observation_config": {
                     "accumulate": bundle_yaml.observation.accumulate,
                     "cooldown_minutes": bundle_yaml.observation.cooldown_minutes,

@@ -7,6 +7,8 @@ dependency on the pasloe package.
 from __future__ import annotations
 
 import json
+import os
+import re
 from typing import Any
 
 import httpx
@@ -18,16 +20,35 @@ class PasloeClient:
     If base_url is empty, all methods are no-ops (useful for offline runs).
     """
 
-    def __init__(self, base_url: str, source_id: str = "runner") -> None:
+    def __init__(
+        self,
+        base_url: str,
+        source_id: str = "runner",
+        *,
+        push_key: str | None = None,
+    ) -> None:
         self._base_url = base_url.rstrip("/")
         self._source_id = source_id
+        self._push_key = push_key if push_key is not None else self._env_push_key(source_id)
         self._client: httpx.Client | None = None
         if base_url:
+            headers = {"Content-Type": "application/json"}
+            if self._push_key:
+                headers["Authorization"] = f"Bearer {self._push_key}"
             self._client = httpx.Client(
                 base_url=self._base_url,
                 timeout=10.0,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
             )
+
+    @staticmethod
+    def _env_push_key(source_id: str) -> str:
+        normalized = re.sub(r"[^A-Za-z0-9]", "_", source_id).upper()
+        return (
+            os.environ.get(f"PASLOE_PUSH_KEY_{normalized}")
+            or os.environ.get("PASLOE_PUSH_KEY")
+            or ""
+        )
 
     # ------------------------------------------------------------------
     # Write
@@ -38,22 +59,42 @@ class PasloeClient:
         if not self._client:
             return ""
         resp = self._client.post("/events", content=json.dumps({
-            "source_id": self._source_id,
             "type": type_,
             "data": data,
         }))
         resp.raise_for_status()
         return resp.json()["id"]
 
-    def register_source(self, *, metadata: dict | None = None) -> None:
+    def register_source(
+        self,
+        *,
+        metadata: dict | None = None,
+        allowed_event_types: list[str] | None = None,
+        allowed_type_prefixes: list[str] | None = None,
+        registration_key: str | None = None,
+    ) -> str:
         """Register this client's source_id with Pasloe."""
         if not self._client:
-            return
+            return ""
+        key = registration_key if registration_key is not None else os.environ.get(
+            "PASLOE_SOURCE_REGISTRATION_KEY",
+            "",
+        )
+        if self._push_key and not key:
+            return self._push_key
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         resp = self._client.post("/sources", content=json.dumps({
             "source_id": self._source_id,
             "metadata": metadata or {},
-        }))
+            "allowed_event_types": allowed_event_types or [],
+            "allowed_type_prefixes": allowed_type_prefixes or [],
+        }), headers=headers)
         resp.raise_for_status()
+        body = resp.json()
+        self._push_key = body.get("push_key", "")
+        if self._push_key:
+            self._client.headers["Authorization"] = f"Bearer {self._push_key}"
+        return self._push_key
 
     # ------------------------------------------------------------------
     # Read

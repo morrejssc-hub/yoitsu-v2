@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import yaml
+from pydantic import ValidationError
+from yoitsu_contracts.events import EvolutionAuditComparedData, event_data
 
 
 def parse_bundle_ref(value: str) -> tuple[str, str]:
@@ -45,20 +48,22 @@ class Pasloe:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
 
-    def post_event(self, data: dict[str, Any]) -> dict[str, Any]:
+    def append_event(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
         payload = json.dumps({
-            "source_id": "yoitsu-audit",
-            "type": "trigger.manual.received",
+            "type": event_type,
             "data": data,
         }).encode()
         request = Request(
             f"{self.base_url}/events",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
         with urlopen(request, timeout=15) as response:
             return json.loads(response.read())
+
+    def post_event(self, data: dict[str, Any]) -> dict[str, Any]:
+        return self.append_event("trigger.manual.received", data)
 
     def get(self, path: str, **params: object) -> Any:
         query = urlencode({k: v for k, v in params.items() if v is not None})
@@ -67,6 +72,13 @@ class Pasloe:
             url = f"{url}?{query}"
         with urlopen(url, timeout=15) as response:
             return json.loads(response.read())
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        push_key = os.environ.get("PASLOE_PUSH_KEY", "")
+        if push_key:
+            headers["Authorization"] = f"Bearer {push_key}"
+        return headers
 
 
 def submit_task(
@@ -79,6 +91,8 @@ def submit_task(
     goal: str,
     task_env: dict[str, Any],
 ) -> None:
+    task_env = dict(task_env)
+    task_env["audit_run"] = True
     client.post_event({
         "task_id": task_id,
         "goal": goal,
@@ -275,6 +289,76 @@ def current_tree_sha(path: Path, ref: str, subpath: str = "audit") -> str:
     return result.stdout.strip()
 
 
+def get_evolution_state(trenni_url: str) -> dict[str, Any]:
+    with urlopen(f"{trenni_url.rstrip('/')}/evolution/state", timeout=15) as response:
+        data = json.loads(response.read())
+    if not isinstance(data, dict):
+        raise ValueError("Trenni /evolution/state returned a non-object payload")
+    return data
+
+
+def _resolve_ref_args(args: argparse.Namespace) -> tuple[str, str]:
+    if args.baseline_ref and args.candidate_ref:
+        return args.baseline_ref, args.candidate_ref
+    state = get_evolution_state(args.trenni_url)
+    baseline_sha = state.get("accepted_baseline_sha")
+    candidate_sha = state.get("recommended_audit_candidate_sha")
+    if not args.baseline_ref:
+        if not baseline_sha:
+            raise ValueError("missing --baseline-ref and no accepted baseline in /evolution/state")
+        args.baseline_ref = f"{args.bundle_repo}@{baseline_sha}"
+    if not args.candidate_ref:
+        if not candidate_sha:
+            raise ValueError("missing --candidate-ref and no recommended candidate in /evolution/state")
+        args.candidate_ref = f"{args.bundle_repo}@{candidate_sha}"
+    return args.baseline_ref, args.candidate_ref
+
+
+def _audit_outcome(result: dict[str, Any]) -> str:
+    bad_runs = [
+        entry.get("status")
+        for entry in (result.get("runs") or {}).values()
+        if entry.get("status") != "ok"
+    ]
+    if bad_runs:
+        return "infra_invalid"
+    audits = result.get("audits") or {}
+    candidate = audits.get("candidate") or {}
+    baseline = audits.get("baseline") or {}
+    if candidate.get("status") == "infra_invalid" or baseline.get("status") == "infra_invalid":
+        return "infra_invalid"
+    if candidate.get("status") == "ok" and baseline.get("status") == "ok":
+        return "pass" if candidate.get("pass") else "fail"
+    return "infra_invalid"
+
+
+def emit_audit_compared(
+    client: Pasloe,
+    *,
+    result: dict[str, Any],
+    report_path: Path,
+) -> None:
+    baseline_run = (result.get("runs") or {}).get("baseline") or {}
+    candidate_run = (result.get("runs") or {}).get("candidate") or {}
+    candidate_audit = (result.get("audits") or {}).get("candidate") or {}
+    data = {
+        "baseline_sha": baseline_run.get("expected_bundle_sha") or baseline_run.get("bundle_sha") or "",
+        "candidate_sha": candidate_run.get("expected_bundle_sha") or candidate_run.get("bundle_sha") or "",
+        "audit_tree_sha": result.get("audit_tree_sha") or "",
+        "case_id": result.get("case_id") or "",
+        "audit_task_id": candidate_audit.get("task_id") or "",
+        "audit_report_path": report_path.as_posix(),
+        "outcome": _audit_outcome(result),
+    }
+    try:
+        payload = event_data(EvolutionAuditComparedData(**data))
+    except ValidationError as exc:
+        if data["outcome"] == "infra_invalid":
+            return
+        raise ValueError(f"invalid evolution.audit.compared payload: {exc}") from exc
+    client.append_event("evolution.audit.compared", payload)
+
+
 def _ref_value(value: object) -> str:
     if isinstance(value, dict):
         return str(value.get("uri") or "")
@@ -371,20 +455,25 @@ def write_markdown_report(result: dict[str, Any], output_path: Path, json_path: 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the manual Evolution Audit v0 flow")
-    parser.add_argument("--baseline-ref", required=True, help="<repo>@<sha>")
-    parser.add_argument("--candidate-ref", required=True, help="<repo>@<sha>")
+    parser.add_argument("--baseline-ref", help="<repo>@<sha>; defaults to /evolution/state accepted baseline")
+    parser.add_argument("--candidate-ref", help="<repo>@<sha>; defaults to /evolution/state recommended candidate")
+    parser.add_argument("--bundle-repo", help="bundle repo URL used with /evolution/state SHA defaults")
     parser.add_argument("--audit-ref", required=True, help="<repo>@<sha> for the fixed audit suite")
     parser.add_argument("--case", default="bootstrap-base")
     parser.add_argument("--suite", default="factorio-bundle/audit/suite.yaml")
     parser.add_argument("--pasloe-url", default="http://127.0.0.1:8080")
+    parser.add_argument("--trenni-url", default="http://127.0.0.1:8100")
     parser.add_argument("--output-dir", default="docs/reports")
     parser.add_argument("--report-id", help="Report id suffix; defaults to today's YYYY-MM-DD")
     parser.add_argument("--timeout-seconds", type=int, default=7200)
     parser.add_argument("--poll-seconds", type=float, default=10.0)
     args = parser.parse_args(argv)
 
-    baseline_repo, baseline_ref = parse_bundle_ref(args.baseline_ref)
-    candidate_repo, candidate_ref = parse_bundle_ref(args.candidate_ref)
+    if (not args.baseline_ref or not args.candidate_ref) and not args.bundle_repo:
+        parser.error("--bundle-repo is required when --baseline-ref or --candidate-ref is omitted")
+    baseline_ref_arg, candidate_ref_arg = _resolve_ref_args(args)
+    baseline_repo, baseline_ref = parse_bundle_ref(baseline_ref_arg)
+    candidate_repo, candidate_ref = parse_bundle_ref(candidate_ref_arg)
     audit_repo, audit_ref = parse_bundle_ref(args.audit_ref)
     suite_path = Path(args.suite)
     suite, case = load_case(suite_path, args.case)
@@ -435,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     output_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     markdown_path = Path(args.output_dir) / f"audit-{report_id}.md"
     write_markdown_report(result, markdown_path, output_path.relative_to(Path(args.output_dir)))
+    emit_audit_compared(client, result=result, report_path=markdown_path)
     print(f"wrote {output_path}")
     print(f"wrote {markdown_path}")
 

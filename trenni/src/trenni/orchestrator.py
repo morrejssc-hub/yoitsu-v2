@@ -25,6 +25,7 @@ from trenni.state import (
     TrenniState,
     add_job_to_state,
     apply,
+    counts_toward_observation,
 )
 
 _GITHUB_PR_URL_PATTERNS = (
@@ -74,6 +75,11 @@ class Orchestrator:
         # ControlPlane drains it by fetching bundle.yaml and calling
         # register_bundle_env(). Not serialized — repopulated on next trigger.
         self._pending_bundle_envs: set[str] = set()
+
+    def configure_pasloe_push_keys(self, keys: dict[str, str]) -> None:
+        """Pass Pasloe source credentials to the runtime owner."""
+        if hasattr(self._jobs, "configure_pasloe_push_keys"):
+            self._jobs.configure_pasloe_push_keys(keys)
 
     # ------------------------------------------------------------------
     # Emission interface — ControlPlane drains this after each call
@@ -514,10 +520,7 @@ class Orchestrator:
         elif event_type == "coordinator.capability.completed":
             self._remember_pr_url(event)
 
-        elif (
-            not replay
-            and event_type == "coordinator.analyzer.result"
-        ):
+        elif not replay and counts_toward_observation(event):
             data: dict = event.get("data") or {}
             self._check_observation_threshold(data)
 
@@ -1225,7 +1228,7 @@ class Orchestrator:
         # Normalize map_seed to str for consistent comparison.
         if isinstance(trigger_env, dict):
             for key in ("save_ref", "mods_ref", "factorio_version", "scenario",
-                        "map_seed", "acceptance_ref", "budget", "case_id"):
+                        "map_seed", "acceptance_ref", "budget", "case_id", "audit_run"):
                 if key in trigger_env and trigger_env[key] is not None:
                     if key == "map_seed":
                         result[key] = str(trigger_env[key])

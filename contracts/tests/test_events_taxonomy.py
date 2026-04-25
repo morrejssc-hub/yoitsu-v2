@@ -53,6 +53,9 @@ class TestNewConstantsExist:
     def test_trenni_control_plane_started(self):
         assert ev.EventTypes.TRENNI_CONTROL_PLANE_STARTED == "trenni.control_plane.started"
 
+    def test_trenni_control_plane_inited(self):
+        assert ev.EventTypes.TRENNI_CONTROL_PLANE_INITED == "trenni.control_plane.inited"
+
     def test_trenni_control_plane_paused(self):
         assert ev.EventTypes.TRENNI_CONTROL_PLANE_PAUSED == "trenni.control_plane.paused"
 
@@ -112,6 +115,21 @@ class TestNewConstantsExist:
     # Agent spawn events (split)
     def test_agent_job_requested(self):
         assert ev.EventTypes.AGENT_JOB_REQUESTED == "agent.job.requested"
+
+    # Evolution audit facts
+    def test_evolution_events(self):
+        assert ev.EventTypes.EVOLUTION_BASELINE_ACCEPTED == "evolution.baseline.accepted"
+        assert ev.EventTypes.EVOLUTION_CANDIDATE_PRODUCED == "evolution.candidate.produced"
+        assert ev.EventTypes.EVOLUTION_AUDIT_COMPARED == "evolution.audit.compared"
+        assert ev.EventTypes.EVOLUTION_CANDIDATE_REJECTED == "evolution.candidate.rejected"
+
+    def test_evolution_payload_validates_full_sha(self):
+        with pytest.raises(ValueError, match="40-character"):
+            ev.EvolutionCandidateRejectedData(
+                candidate_sha="short",
+                reason="regressed",
+                decided_by="holo",
+            )
 
 
 # ===========================================================================

@@ -16,7 +16,7 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import (
-    DateTime, ForeignKey, Index, Integer,
+    Boolean, DateTime, ForeignKey, Index, Integer,
     String, Text, UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -38,7 +38,20 @@ class SourceRecord(Base):
     metadata_: Mapped[object] = mapped_column(
         "metadata", JSONB, nullable=False, server_default="{}"
     )
+    push_key_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="true"
+    )
+    allowed_event_types: Mapped[object] = mapped_column(
+        JSONB, nullable=False, server_default="[]"
+    )
+    allowed_type_prefixes: Mapped[object] = mapped_column(
+        JSONB, nullable=False, server_default="[]"
+    )
     registered_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 

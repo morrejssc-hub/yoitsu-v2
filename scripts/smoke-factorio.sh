@@ -33,6 +33,8 @@ SMOKE_BUNDLE_REF="${SMOKE_BUNDLE_REF:-}"
 SMOKE_DB="${SMOKE_DB:-pasloe_smoke_$(date +%s)_$$}"
 SMOKE_PASLOE_MODE="${SMOKE_PASLOE_MODE:-jsonl}"
 SMOKE_EVENT_LOG="${SMOKE_EVENT_LOG:-/tmp/yoitsu-factorio-smoke-${SMOKE_DB}.jsonl}"
+SMOKE_PASLOE_SOURCE_REGISTRATION_KEY="${SMOKE_PASLOE_SOURCE_REGISTRATION_KEY:-smoke-registration-key}"
+SMOKE_PASLOE_SOURCE_KEY_SECRET="${SMOKE_PASLOE_SOURCE_KEY_SECRET:-smoke-source-key-secret}"
 SMOKE_ROLE="${SMOKE_ROLE:-worker}"
 SMOKE_TASK_ID="${SMOKE_TASK_ID:-}"
 SMOKE_EXIT_ROLE="${SMOKE_EXIT_ROLE:-}"
@@ -242,6 +244,67 @@ wait_for_health() {
     done
 }
 
+wait_for_event_type() {
+    local event_type="$1"
+    local deadline=$((SECONDS + 30))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if python3 - "$PASLOE_URL" "$event_type" <<'PY'
+import json
+import sys
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+base_url, event_type = sys.argv[1], sys.argv[2]
+query = urlencode({"type": event_type, "limit": 1})
+with urlopen(f"{base_url.rstrip('/')}/events?{query}", timeout=5) as response:
+    body = json.loads(response.read())
+sys.exit(0 if body.get("items") else 1)
+PY
+        then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "Timed out waiting for Pasloe event: $event_type" >&2
+    if [ -n "$TRENNI_LOG" ] && [ -f "$TRENNI_LOG" ]; then
+        echo "--- Trenni log ---" >&2
+        cat "$TRENNI_LOG" >&2
+    fi
+    return 1
+}
+
+register_smoke_submit_source() {
+    if [ "$SMOKE_PASLOE_MODE" != "postgres" ]; then
+        return 0
+    fi
+    PASLOE_PUSH_KEY="$(
+        python3 - "$PASLOE_URL" "$SMOKE_PASLOE_SOURCE_REGISTRATION_KEY" <<'PY'
+import json
+import sys
+from urllib.request import Request, urlopen
+
+base_url, registration_key = sys.argv[1], sys.argv[2]
+payload = json.dumps({
+    "source_id": "yoitsu-script",
+    "metadata": {"component": "yoitsu-script", "mode": "smoke"},
+    "allowed_type_prefixes": ["trigger."],
+}).encode()
+request = Request(
+    f"{base_url.rstrip('/')}/sources",
+    data=payload,
+    headers={
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {registration_key}",
+    },
+    method="POST",
+)
+with urlopen(request, timeout=15) as response:
+    print(json.loads(response.read())["push_key"])
+PY
+    )"
+    export PASLOE_PUSH_KEY
+}
+
 snapshot_pods() {
     podman pod ls --format '{{.Name}}' > "$POD_SNAPSHOT" 2>/dev/null || true
     POD_SNAPSHOT_READY=1
@@ -316,6 +379,8 @@ start_services() {
         PASLOE_PG_HOST="$PASLOE_PG_HOST" \
         PASLOE_PG_PORT="$PASLOE_PG_PORT" \
         PASLOE_PG_DB="$SMOKE_DB" \
+        PASLOE_SOURCE_REGISTRATION_KEY="$SMOKE_PASLOE_SOURCE_REGISTRATION_KEY" \
+        PASLOE_SOURCE_KEY_SECRET="$SMOKE_PASLOE_SOURCE_KEY_SECRET" \
             uv run uvicorn pasloe.app:app --host 0.0.0.0 --port "$pasloe_port" \
             > "$PASLOE_LOG" 2>&1 &
         PASLOE_PID=$!
@@ -324,6 +389,7 @@ start_services() {
         return 1
     fi
     wait_for_health "Pasloe" "${PASLOE_URL}/health" "$PASLOE_LOG"
+    register_smoke_submit_source
 
     log "Starting Trenni on $TRENNI_URL"
     TRENNI_LOG="$(mktemp)"
@@ -335,6 +401,7 @@ start_services() {
     TRENNI_RUNNER_LLM_MODEL="${RUNNER_LLM_MODEL:-qwen-plus}" \
     TRENNI_RUNNER_LLM_BASE="${OPENAI_BASE_URL:-}" \
     TRENNI_CHECKPOINT_ENABLED=false \
+    PASLOE_SOURCE_REGISTRATION_KEY="$SMOKE_PASLOE_SOURCE_REGISTRATION_KEY" \
         uv run python -m trenni.main > "$TRENNI_LOG" 2>&1 &
     TRENNI_PID=$!
     wait_for_health "Trenni" "${TRENNI_URL}/health" "$TRENNI_LOG"
@@ -437,6 +504,7 @@ fi
 start_services
 
 if [ "$SERVICE_ONLY" = "1" ]; then
+    wait_for_event_type "trenni.control_plane.inited"
     echo "=== Smoke service-only check complete ==="
     exit 0
 fi

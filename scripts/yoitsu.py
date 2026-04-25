@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -39,10 +40,14 @@ _ID_PALETTE = [
 
 
 def _client(base_url: str) -> httpx.Client:
+    headers = {"Content-Type": "application/json"}
+    push_key = os.environ.get("PASLOE_PUSH_KEY", "")
+    if push_key:
+        headers["Authorization"] = f"Bearer {push_key}"
     return httpx.Client(
         base_url=base_url.rstrip("/"),
         timeout=10.0,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
 
 
@@ -417,7 +422,6 @@ def _cmd_submit(args: argparse.Namespace) -> int:
     task_env = _load_bundle_task_env(args.task_env)
 
     payload = {
-        "source_id": "yoitsu-script",
         "type": "trigger.manual.received",
         "data": {
             "task_id": task_id,

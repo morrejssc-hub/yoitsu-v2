@@ -248,8 +248,11 @@ ensure_trenni_env() {
   local openai_api_key
   local runner_llm_base
   local runner_llm_model
+  local pasloe_source_registration_key
 
   openai_api_key="$(read_first_env_value "OPENAI_API_KEY" "$local_env" "$legacy_env" || true)"
+  pasloe_source_registration_key="$(read_first_env_value \
+    "PASLOE_SOURCE_REGISTRATION_KEY" "$dst" "$local_env" "${config_dir}/pasloe.env" || true)"
   runner_llm_base="$(read_first_env_value "RUNNER_LLM_API_BASE" "$local_env" "$legacy_env" || true)"
   if [[ -z "$runner_llm_base" ]]; then
     runner_llm_base="$(read_first_env_value "OPENAI_BASE_URL" "$local_env" "$legacy_env" || true)"
@@ -258,6 +261,9 @@ ensure_trenni_env() {
 
   if [[ -n "$openai_api_key" ]]; then
     upsert_env_line "$dst" "OPENAI_API_KEY" "$openai_api_key"
+  fi
+  if [[ -n "$pasloe_source_registration_key" ]]; then
+    upsert_env_line "$dst" "PASLOE_SOURCE_REGISTRATION_KEY" "$pasloe_source_registration_key"
   fi
   if [[ -n "$runner_llm_base" ]]; then
     upsert_env_line "$dst" "TRENNI_RUNNER_LLM_BASE" "$runner_llm_base"

@@ -126,6 +126,19 @@ def test_coordinator_env_includes_pod_trenni_url() -> None:
     assert env.get("POD_TRENNI_URL") == "http://trenni:9090"
 
 
+def test_coordinator_env_includes_pasloe_source_keys() -> None:
+    manager = _make_manager()
+    manager.configure_pasloe_push_keys({
+        "coordinator": "psk_coord",
+        "runner": "psk_runner",
+    })
+
+    env = manager._coordinator_env(_make_job())
+
+    assert env["PASLOE_PUSH_KEY_COORDINATOR"] == "psk_coord"
+    assert env["PASLOE_PUSH_KEY_RUNNER"] == "psk_runner"
+
+
 def test_coordinator_env_includes_pod_volume_env_vars() -> None:
     """_coordinator_env must inject POD_BUNDLE_VOL, POD_TARGET_VOL, POD_COMMS_VOL."""
     manager = _make_manager()

@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     pg_host: str = "127.0.0.1"
     pg_port: int = 5432
     pg_db: str = "pasloe_v2"
+    source_registration_key: str = ""
+    source_key_secret: str = ""
 
     model_config = SettingsConfigDict(env_prefix="PASLOE_")
 

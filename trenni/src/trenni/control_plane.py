@@ -7,8 +7,10 @@ and writing to Pasloe. Orchestrator never imports or calls Pasloe directly.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+from dataclasses import dataclass
 
 from loguru import logger
 
@@ -17,6 +19,33 @@ from yoitsu_contracts.events import EventTypes, TrenniControlPlaneData, event_da
 
 from trenni.settings import TrenniSettings
 from trenni.orchestrator import Orchestrator
+from trenni.state import project_evolution
+
+
+@dataclass(frozen=True)
+class _PasloeSourceSpec:
+    source_id: str
+    metadata: dict
+    allowed_type_prefixes: list[str]
+
+
+_INTERNAL_PASLOE_SOURCES = (
+    _PasloeSourceSpec(
+        source_id="trenni",
+        metadata={"component": "trenni"},
+        allowed_type_prefixes=["trenni.", "supervisor.", "orchestrator."],
+    ),
+    _PasloeSourceSpec(
+        source_id="coordinator",
+        metadata={"component": "coordinator"},
+        allowed_type_prefixes=["coordinator."],
+    ),
+    _PasloeSourceSpec(
+        source_id="runner",
+        metadata={"component": "runner"},
+        allowed_type_prefixes=["agent."],
+    ),
+)
 
 
 class ControlPlane:
@@ -191,11 +220,31 @@ class ControlPlane:
     def get_container_status(self, pod_id: str, container_id: str) -> dict:
         return self._tm.get_container_status(pod_id, container_id)
 
+    def get_evolution_state(self) -> dict:
+        """Return the evolution projection rebuilt from Pasloe events."""
+        events: list[dict] = []
+        cursor: str | None = None
+        while True:
+            batch, next_cursor = self._pasloe.poll_events(
+                cursor=cursor,
+                limit=500,
+                type_prefix="evolution.",
+            )
+            events.extend(batch)
+            cursor = next_cursor
+            if not cursor:
+                break
+        return project_evolution(events).to_dict()
+
     def run(self) -> None:
         """Main event loop. Blocks forever."""
-        self._rebuild_with_retry()
-        self._pasloe.register_source(metadata={"component": "trenni"})
+        self._register_internal_pasloe_sources()
         self._emit_lifecycle(EventTypes.TRENNI_CONTROL_PLANE_STARTED, reason="startup")
+        self._emit_lifecycle(
+            EventTypes.TRENNI_CONTROL_PLANE_INITED,
+            reason="pasloe_sources_registered",
+        )
+        self._rebuild_with_retry()
         logger.info("Trenni ControlPlane running")
 
         while True:
@@ -204,6 +253,36 @@ class ControlPlane:
             except Exception as exc:
                 logger.error(f"ControlPlane tick error: {exc}")
             time.sleep(self._settings.poll_interval_seconds)
+
+    def _register_internal_pasloe_sources(self) -> dict[str, str]:
+        """Register and rotate internal Pasloe sources for this Trenni start."""
+        keys: dict[str, str] = {}
+        for spec in _INTERNAL_PASLOE_SOURCES:
+            if spec.source_id == "trenni":
+                key = self._pasloe.register_source(
+                    metadata=spec.metadata,
+                    allowed_type_prefixes=spec.allowed_type_prefixes,
+                )
+            else:
+                client = PasloeClient(self._settings.pasloe_url, source_id=spec.source_id)
+                try:
+                    key = client.register_source(
+                        metadata=spec.metadata,
+                        allowed_type_prefixes=spec.allowed_type_prefixes,
+                    )
+                finally:
+                    client.close()
+            if key:
+                keys[spec.source_id] = key
+                env_name = f"PASLOE_PUSH_KEY_{spec.source_id.upper().replace('-', '_')}"
+                os.environ[env_name] = key
+        if hasattr(self._tm, "configure_pasloe_push_keys"):
+            self._tm.configure_pasloe_push_keys(keys)
+        logger.info(
+            "Registered Pasloe internal sources: "
+            + ", ".join(sorted(keys))
+        )
+        return keys
 
     # ------------------------------------------------------------------
     # Internal

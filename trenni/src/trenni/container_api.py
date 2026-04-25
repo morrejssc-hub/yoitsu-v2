@@ -143,3 +143,10 @@ async def lifecycle_status() -> dict:
     if _control_plane is None:
         raise HTTPException(503, "ControlPlane not initialized")
     return {"paused": _control_plane.is_paused}
+
+
+@app.get("/evolution/state")
+async def evolution_state() -> dict:
+    if _control_plane is None:
+        raise HTTPException(503, "ControlPlane not initialized")
+    return _control_plane.get_evolution_state()

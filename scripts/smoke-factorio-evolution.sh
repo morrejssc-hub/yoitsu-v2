@@ -21,6 +21,8 @@ CLEANUP="${CLEANUP:-1}"
 WORKER_COUNT="${WORKER_COUNT:-3}"
 EVOLUTION_WAIT_SECONDS="${EVOLUTION_WAIT_SECONDS:-900}"   # 15 min
 JOB_POLL_SECONDS="${JOB_POLL_SECONDS:-600}"               # per-worker timeout
+SMOKE_PASLOE_SOURCE_REGISTRATION_KEY="${SMOKE_PASLOE_SOURCE_REGISTRATION_KEY:-smoke-registration-key}"
+SMOKE_PASLOE_SOURCE_KEY_SECRET="${SMOKE_PASLOE_SOURCE_KEY_SECRET:-smoke-source-key-secret}"
 
 if [ -z "$SKIP_BUILD" ]; then
     echo ">>> Building images..."
@@ -59,7 +61,10 @@ wait_for_job() {
 echo ">>> Checking Pasloe..."
 if ! curl -s http://127.0.0.1:8080/health > /dev/null 2>&1; then
     PASLOE_LOG=$(mktemp)
-    (cd pasloe && uv run uvicorn pasloe.app:app --host 127.0.0.1 --port 8080) > "$PASLOE_LOG" 2>&1 &
+    (cd pasloe && \
+        PASLOE_SOURCE_REGISTRATION_KEY="$SMOKE_PASLOE_SOURCE_REGISTRATION_KEY" \
+        PASLOE_SOURCE_KEY_SECRET="$SMOKE_PASLOE_SOURCE_KEY_SECRET" \
+        uv run uvicorn pasloe.app:app --host 127.0.0.1 --port 8080) > "$PASLOE_LOG" 2>&1 &
     PASLOE_PID=$!
     echo "Pasloe PID: $PASLOE_PID (log: $PASLOE_LOG)"
     for i in {1..30}; do
@@ -74,6 +79,33 @@ else
     PASLOE_PID=""
 fi
 
+PASLOE_PUSH_KEY="$(
+    python3 - "http://127.0.0.1:8080" "$SMOKE_PASLOE_SOURCE_REGISTRATION_KEY" <<'PY'
+import json
+import sys
+from urllib.request import Request, urlopen
+
+base_url, registration_key = sys.argv[1], sys.argv[2]
+payload = json.dumps({
+    "source_id": "yoitsu-script",
+    "metadata": {"component": "yoitsu-script", "mode": "evolution-smoke"},
+    "allowed_type_prefixes": ["trigger."],
+}).encode()
+request = Request(
+    f"{base_url.rstrip('/')}/sources",
+    data=payload,
+    headers={
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {registration_key}",
+    },
+    method="POST",
+)
+with urlopen(request, timeout=15) as response:
+    print(json.loads(response.read())["push_key"])
+PY
+)"
+export PASLOE_PUSH_KEY
+
 # --- Start Trenni -----------------------------------------------------------
 echo ">>> Checking Trenni..."
 TRENNI_URL="${TRENNI_URL:-http://127.0.0.1:9091}"
@@ -83,6 +115,7 @@ if ! curl -s "${TRENNI_URL}/health" > /dev/null 2>&1; then
     TRENNI_API_PORT=9091 \
     TRENNI_COORDINATOR_IMAGE=localhost/yoitsu-v2-coordinator:dev \
     TRENNI_AGENT_IMAGE=localhost/yoitsu-v2-runner:dev \
+    PASLOE_SOURCE_REGISTRATION_KEY="$SMOKE_PASLOE_SOURCE_REGISTRATION_KEY" \
     uv run python -m trenni.main > "$TRENNI_LOG" 2>&1 &
     TRENNI_PID=$!
     echo "Trenni PID: $TRENNI_PID (log: $TRENNI_LOG)"
