@@ -25,6 +25,7 @@
 - `design/trenni-host-deploy.md`: Trenni host 部署模型。
 - `design/github-pr-ingress.md`: GitHub PR、webhook ingress、PR resolver 当前边界。
 - `design/artifact-reference-model.md`: `git_ref` / `blob_ref` 二元引用契约，外部内容入事件的最小规范。
+- `design/factorio-bundle.md`: Factorio bundle 的职责、结构、发布路径、audit 边界和讨论点。
 
 ## 当前不变量
 
