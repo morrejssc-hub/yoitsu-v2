@@ -339,7 +339,7 @@ def _stage_prepare(
 
     # Load + run capabilities setup with new contract
     caps: list[Any] = []
-    cap_names = bundle_yaml.environment.capabilities
+    cap_names = bundle_yaml.capabilities_for_role(cfg.role)
     if cap_names:
         caps = load_capabilities(bundle_path, cap_names)
         emitter.emit("coordinator.stage.entered", {"job_id": cfg.job_id, "stage": "capabilities"})

@@ -38,8 +38,12 @@ class ContainerRuntime(Protocol):
 
     # -- Pod lifecycle -------------------------------------------------------
 
-    def create_pod(self, pod_id: str, *, network: str = "host") -> None:
-        """Create a named pod with the given network mode."""
+    def create_pod(self, pod_id: str, *, network: str | None = None) -> None:
+        """Create a named pod.
+
+        ``network=None`` uses the runtime's default (per-pod netns under podman),
+        which keeps each pod isolated and avoids host-port contention.
+        """
         ...
 
     def create_volume(self, name: str) -> None:

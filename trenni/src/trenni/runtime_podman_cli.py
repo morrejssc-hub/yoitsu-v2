@@ -55,8 +55,11 @@ class PodmanCliRuntime:
 
     # -- Pod lifecycle -------------------------------------------------------
 
-    def create_pod(self, pod_id: str, *, network: str = "host") -> None:
-        self._exec(["pod", "create", "--name", pod_id, "--network", network])
+    def create_pod(self, pod_id: str, *, network: str | None = None) -> None:
+        args = ["pod", "create", "--name", pod_id]
+        if network is not None:
+            args += ["--network", network]
+        self._exec(args)
 
     def create_volume(self, name: str) -> None:
         self._exec(["volume", "create", name], check=False)

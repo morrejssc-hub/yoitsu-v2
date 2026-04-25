@@ -99,7 +99,7 @@ def test_git_setup_returns_error_without_workspace_path() -> None:
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
         workspace_path=None,
-        role="worker",
+        role="implementer",
         workspace_repo="git@example.com/target.git",
     )
 
@@ -117,7 +117,7 @@ def test_git_setup_returns_error_without_workspace_repo() -> None:
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
         workspace_path=Path("/target"),
-        role="worker",
+        role="implementer",
         workspace_repo="",  # Empty
     )
 
@@ -333,7 +333,7 @@ def test_real_git_setup_clones_and_checks_out_job_branch(
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
         workspace_path=workspace,
-        role="worker",
+        role="implementer",
         workspace_repo="git@github.com:acme/target.git",
     )
 
@@ -350,10 +350,8 @@ def test_real_git_setup_clones_and_checks_out_job_branch(
     assert repo.head.shorthand == "job/job-123"
 
 
-@pytest.mark.parametrize("role", ["worker", "implementer"])
 def test_real_git_finalize_pushes_branch_opens_pr_and_enables_auto_merge(
     monkeypatch: pytest.MonkeyPatch,
-    role: str,
 ) -> None:
     git = _load_real_bundle_git()
     calls: dict[str, object] = {}
@@ -386,7 +384,7 @@ def test_real_git_finalize_pushes_branch_opens_pr_and_enables_auto_merge(
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
         workspace_path=Path("/target"),
-        role=role,
+        role="implementer",
         workspace_repo="git@github.com:acme/target.git",
         agent_result=SimpleNamespace(summary="Automated summary"),
     )
@@ -460,6 +458,64 @@ def test_real_git_finalize_skips_push_for_non_publish_role(
     assert evt.data["role"] == "reviewer"
 
 
+def test_real_git_finalize_skips_push_for_worker_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git = _load_real_bundle_git()
+    monkeypatch.setattr(git, "git_push", lambda *_, **__: pytest.fail("unexpected push"))
+    monkeypatch.setattr(
+        git,
+        "create_pull_request",
+        lambda *_, **__: pytest.fail("unexpected PR creation"),
+    )
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni:9090",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        workspace_path=Path("/target"),
+        role="worker",
+        workspace_repo="git@github.com:acme/target.git",
+    )
+
+    result = git.finalize(ctx)
+
+    assert result.ok is True
+    assert len(result.events) == 1
+    assert result.events[0].data["name"] == "git.push_skipped"
+    assert result.events[0].data["reason"] == "role_not_permitted_to_push"
+
+
+def test_real_git_finalize_skips_push_when_workspace_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git = _load_real_bundle_git()
+    monkeypatch.setattr(git, "git_push", lambda *_, **__: pytest.fail("unexpected push"))
+    monkeypatch.setattr(
+        git,
+        "create_pull_request",
+        lambda *_, **__: pytest.fail("unexpected PR creation"),
+    )
+    monkeypatch.setattr(git, "read_head_sha", lambda _: "abcdef1234567890")
+    ctx = CapabilityContext(
+        job_id="job-123",
+        trenni_url="http://trenni:9090",
+        pod_token="token-abc",
+        bundle_path=Path("/bundle"),
+        workspace_path=Path("/target"),
+        role="implementer",
+        workspace_repo="git@github.com:acme/target.git",
+        bundle_sha="abcdef1234567890",
+    )
+
+    result = git.finalize(ctx)
+
+    assert result.ok is True
+    assert len(result.events) == 1
+    assert result.events[0].data["name"] == "git.push_skipped"
+    assert result.events[0].data["reason"] == "no_workspace_changes"
+
+
 def test_real_git_finalize_fails_when_auto_merge_api_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -478,7 +534,7 @@ def test_real_git_finalize_fails_when_auto_merge_api_fails(
         pod_token="token-abc",
         bundle_path=Path("/bundle"),
         workspace_path=Path("/target"),
-        role="worker",
+        role="implementer",
         workspace_repo="git@github.com:acme/target.git",
     )
 

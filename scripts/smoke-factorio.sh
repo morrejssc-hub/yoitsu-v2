@@ -29,6 +29,7 @@ SMOKE_POSTGRES_CONTAINER="${SMOKE_POSTGRES_CONTAINER:-yoitsu-smoke-postgres-$$}"
 SMOKE_POSTGRES_PORT="${SMOKE_POSTGRES_PORT:-}"
 BUNDLE_URL="${BUNDLE_URL:-https://github.com/morrejssc-hub/factorio-bundle.git}"
 WORKSPACE_REPO="${WORKSPACE_REPO:-}"
+SMOKE_BUNDLE_REF="${SMOKE_BUNDLE_REF:-}"
 SMOKE_DB="${SMOKE_DB:-pasloe_smoke_$(date +%s)_$$}"
 SMOKE_PASLOE_MODE="${SMOKE_PASLOE_MODE:-jsonl}"
 SMOKE_EVENT_LOG="${SMOKE_EVENT_LOG:-/tmp/yoitsu-factorio-smoke-${SMOKE_DB}.jsonl}"
@@ -60,6 +61,7 @@ Options:
   --goal-file PATH       Alias for --task-file
   --exit-role NAME       Default exit role for the task
   --bundle-url URL       Bundle repository URL
+  --bundle-ref REF       Bundle git ref to test
   --workspace-repo URL   Workspace repository URL (default: bundle URL)
   --pasloe-mode MODE     jsonl or postgres
   --event-log PATH       JSONL event log path
@@ -69,7 +71,8 @@ Options:
   -h, --help             Show this help
 
 Environment aliases are also supported:
-  SMOKE_ROLE, SMOKE_TASK_ID, SMOKE_GOAL, SMOKE_GOAL_FILE, SMOKE_EXIT_ROLE
+  SMOKE_ROLE, SMOKE_TASK_ID, SMOKE_GOAL, SMOKE_GOAL_FILE, SMOKE_EXIT_ROLE,
+  SMOKE_BUNDLE_REF
 EOF
 }
 
@@ -97,6 +100,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --bundle-url)
             BUNDLE_URL="$2"
+            shift 2
+            ;;
+        --bundle-ref)
+            SMOKE_BUNDLE_REF="$2"
             shift 2
             ;;
         --workspace-repo)
@@ -295,7 +302,7 @@ start_services() {
         mkdir -p "$(dirname "$SMOKE_EVENT_LOG")"
         touch "$SMOKE_EVENT_LOG"
         uv run python scripts/pasloe-jsonl.py \
-            --host 127.0.0.1 \
+            --host 0.0.0.0 \
             --port "$pasloe_port" \
             --path "$SMOKE_EVENT_LOG" \
             > "$PASLOE_LOG" 2>&1 &
@@ -309,7 +316,7 @@ start_services() {
         PASLOE_PG_HOST="$PASLOE_PG_HOST" \
         PASLOE_PG_PORT="$PASLOE_PG_PORT" \
         PASLOE_PG_DB="$SMOKE_DB" \
-            uv run uvicorn pasloe.app:app --host 127.0.0.1 --port "$pasloe_port" \
+            uv run uvicorn pasloe.app:app --host 0.0.0.0 --port "$pasloe_port" \
             > "$PASLOE_LOG" 2>&1 &
         PASLOE_PID=$!
     else
@@ -321,7 +328,7 @@ start_services() {
     log "Starting Trenni on $TRENNI_URL"
     TRENNI_LOG="$(mktemp)"
     TRENNI_PASLOE_URL="$PASLOE_URL" \
-    TRENNI_API_HOST=127.0.0.1 \
+    TRENNI_API_HOST=0.0.0.0 \
     TRENNI_API_PORT="$trenni_port" \
     TRENNI_COORDINATOR_IMAGE=localhost/yoitsu-v2-coordinator:dev \
     TRENNI_AGENT_IMAGE=localhost/yoitsu-v2-runner:dev \
@@ -414,6 +421,9 @@ if [ -z "$SKIP_BUILD" ]; then
 fi
 
 echo ">>> Bundle remote: $BUNDLE_URL"
+if [ -n "$SMOKE_BUNDLE_REF" ]; then
+    echo ">>> Bundle ref: $SMOKE_BUNDLE_REF"
+fi
 echo ">>> Target remote: $WORKSPACE_REPO"
 echo ">>> Role: $SMOKE_ROLE"
 if [ -n "$SMOKE_EXIT_ROLE" ]; then
@@ -443,6 +453,9 @@ submit_args=(
     --role "$SMOKE_ROLE" \
     --task-id "$TASK_ID"
 )
+if [ -n "$SMOKE_BUNDLE_REF" ]; then
+    submit_args+=(--bundle-ref "$SMOKE_BUNDLE_REF")
+fi
 if [ -n "$SMOKE_EXIT_ROLE" ]; then
     submit_args+=(--default-exit-role "$SMOKE_EXIT_ROLE")
 fi

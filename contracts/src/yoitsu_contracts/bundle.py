@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, get_type_hints
 
-from pydantic import BaseModel, Field as PydanticField, ValidationError
+from pydantic import BaseModel, Field as PydanticField, ValidationError, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -31,11 +31,62 @@ class BundleEnvelope(BaseModel):
     model_config = {"extra": "ignore"}
 
 
+class CapabilityDecl(BaseModel):
+    """Declaration of a capability in bundle.yaml.
+
+    ``roles`` is the list of role names for which this capability should be
+    loaded. ``None`` means "all roles". Capability code that needs finer
+    intra-capability gating (e.g. git clone-for-all but push-for-some) keeps
+    its own role check.
+    """
+    name: str
+    roles: list[str] | None = None
+
+    model_config = {"extra": "ignore"}
+
+
 class BundleEnvironment(BaseModel):
-    capabilities: list[str] = []
     envelope: BundleEnvelope = PydanticField(default_factory=BundleEnvelope)
 
     model_config = {"extra": "ignore"}
+
+
+class BundleRoles(BaseModel):
+    """Role declarations in bundle.yaml.
+
+    names:      list of role identifiers defined by this bundle (e.g. ["worker", "reviewer"]).
+    default_entry:  role name used when an external trigger creates a task without
+                    specifying a role — serves as the entry point.
+    default_exit:   role name whose job determines the task's terminal state.
+    capabilities: role-scoped capability declarations. Values may be either
+                  ["capability"] or [{"name": "capability"}].
+    """
+    names: list[str] = []
+    default_entry: str
+    default_exit: str
+    capabilities: dict[str, list[CapabilityDecl]] = PydanticField(default_factory=dict)
+
+    model_config = {"extra": "ignore"}
+
+    @field_validator("capabilities", mode="before")
+    @classmethod
+    def _coerce_capabilities(cls, v: object) -> object:
+        if isinstance(v, dict):
+            out: dict[str, list[object]] = {}
+            for role, items in v.items():
+                if isinstance(items, list):
+                    out[str(role)] = [
+                        {"name": item} if isinstance(item, str) else item
+                        for item in items
+                    ]
+                else:
+                    out[str(role)] = items
+            return out
+        return v
+
+    def capabilities_for_role(self, role: str) -> list[str]:
+        """Return capability names applicable to *role*, in declaration order."""
+        return [cap.name for cap in self.capabilities.get(role, [])]
 
 
 class BundleScheduling(BaseModel):
@@ -52,31 +103,20 @@ class BundleObservation(BaseModel):
     model_config = {"extra": "ignore"}
 
 
-class BundleRoles(BaseModel):
-    """Role declarations in bundle.yaml.
-
-    names:      list of role identifiers defined by this bundle (e.g. ["worker", "reviewer"]).
-    default_entry:  role name used when an external trigger creates a task without
-                    specifying a role — serves as the entry point.
-    default_exit:   role name whose job determines the task's terminal state.
-    """
-    names: list[str] = []
-    default_entry: str
-    default_exit: str
-
-    model_config = {"extra": "ignore"}
-
-
 class BundleYaml(BaseModel):
     name: str
     description: str = ""
-    default_role: str = "worker"
     environment: BundleEnvironment = PydanticField(default_factory=BundleEnvironment)
     scheduling: BundleScheduling = PydanticField(default_factory=BundleScheduling)
     observation: BundleObservation = PydanticField(default_factory=BundleObservation)
     roles: BundleRoles | None = None
 
     model_config = {"extra": "ignore"}
+
+    def capabilities_for_role(self, role: str) -> list[str]:
+        if self.roles is None:
+            return []
+        return self.roles.capabilities_for_role(role)
 
 
 def load_bundle_yaml(bundle_path: Path) -> BundleYaml:

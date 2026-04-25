@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+from urllib.parse import urlsplit, urlunsplit
 
 import uvicorn
 from loguru import logger
@@ -16,11 +17,28 @@ from trenni.settings import TrenniSettings
 from trenni.supervisor import Supervisor
 
 
+def _container_reachable_url(url: str) -> str:
+    """Return a host service URL that pod-isolated containers can reach.
+
+    The control plane consumes ``settings.pasloe_url`` from the host, but
+    Coordinator receives the same value inside a pod. Convert only the value
+    passed into pod env; keep ControlPlane on the configured host URL.
+    """
+    parsed = urlsplit(url)
+    if parsed.hostname not in {"127.0.0.1", "localhost", "0.0.0.0", "::"}:
+        return url
+
+    netloc = "host.containers.internal"
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
 def _runtime_api_url(settings: TrenniSettings) -> str:
-    """Return the API base URL containers inside the pod should use."""
+    """Return the Trenni API base URL containers inside the pod should use."""
     host = settings.api_host
-    if host in {"0.0.0.0", "::"}:
-        host = "127.0.0.1"
+    if host in {"127.0.0.1", "localhost", "0.0.0.0", "::"}:
+        host = "host.containers.internal"
     return f"http://{host}:{settings.api_port}"
 
 
@@ -32,7 +50,7 @@ def main() -> None:
 
     runtime = PodmanCliRuntime(podman_socket=settings.podman_socket)
     supervisor = Supervisor(
-        pasloe_url=settings.pasloe_url,
+        pasloe_url=_container_reachable_url(settings.pasloe_url),
         trenni_url=_runtime_api_url(settings),
         runtime=runtime,
         coordinator_image=settings.coordinator_image,

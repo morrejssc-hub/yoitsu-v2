@@ -47,9 +47,9 @@ class FakeRuntime:
 
     # -- Pod lifecycle -------------------------------------------------------
 
-    def create_pod(self, pod_id: str, *, network: str = "host") -> None:
+    def create_pod(self, pod_id: str, *, network: str | None = None) -> None:
         self._log("create_pod", pod_id=pod_id, network=network)
-        self.pods[pod_id] = network
+        self.pods[pod_id] = network or ""
 
     def create_volume(self, name: str) -> None:
         self._log("create_volume", name=name)

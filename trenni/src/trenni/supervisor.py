@@ -146,8 +146,14 @@ class Supervisor:
     # ------------------------------------------------------------------
 
     def _create_pod(self, pod_id: str) -> str:
-        """Create a named pod with host network. Returns the pod token."""
-        self._runtime.create_pod(pod_id, network="host")
+        """Create a named pod (per-pod netns). Returns the pod token.
+
+        Pods get isolated network namespaces so concurrent jobs do not contend
+        for host ports (e.g. Factorio/RCON). Containers within the same pod
+        still share the netns, so intra-pod RCON over localhost continues to
+        work.
+        """
+        self._runtime.create_pod(pod_id)
         for vol in self._pod_volumes(pod_id):
             self._runtime.create_volume(vol)
         token = self._issue_pod_token(pod_id)

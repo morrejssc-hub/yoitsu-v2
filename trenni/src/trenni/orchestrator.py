@@ -67,6 +67,8 @@ class Orchestrator:
         # Populated externally (e.g. by ControlPlane or coordinator bundle loader)
         # before triggers are processed.
         self._bundle_env_overrides: dict[str, dict] = {}
+        # bundle_url or bundle_url@bundle_ref → bundle scheduling config.
+        self._bundle_scheduling_config: dict[str, dict] = {}
         # bundle_urls whose task_environment has not yet been loaded.
         # _handle_trigger adds here on first sighting (live only).
         # ControlPlane drains it by fetching bundle.yaml and calling
@@ -163,6 +165,18 @@ class Orchestrator:
                     "reason": "requeue",
                     "wait_ms": int((time.time() - job._queued_at) * 1000) if job._queued_at else 0,
                     "detail": f"unmet after dependencies: {job.after}",
+                })
+                continue
+            max_concurrent = self._max_concurrent_jobs_for_bundle(job.bundle_url, job.bundle_ref)
+            if (
+                max_concurrent is not None
+                and self._active_jobs_for_bundle(job.bundle_url, job.bundle_ref) >= max_concurrent
+            ):
+                self._emit("supervisor.job.dequeued", {
+                    "job_id": job.job_id,
+                    "reason": "requeue",
+                    "wait_ms": int((time.time() - job._queued_at) * 1000) if job._queued_at else 0,
+                    "detail": f"bundle concurrency limit reached: {max_concurrent}",
                 })
                 continue
             self._launch_job(job)
@@ -355,6 +369,7 @@ class Orchestrator:
             "pending_job_specs": dict(self._pending_job_specs),
             "pr_url_index": dict(self._pr_url_index),
             "bundle_env_overrides": dict(self._bundle_env_overrides),
+            "bundle_scheduling_config": dict(self._bundle_scheduling_config),
             "events_seen": self._events_seen,
         }
 
@@ -384,6 +399,7 @@ class Orchestrator:
         if not self._pr_url_index:
             self._rebuild_pr_url_index()
         self._bundle_env_overrides = dict(data.get("bundle_env_overrides") or {})
+        self._bundle_scheduling_config = dict(data.get("bundle_scheduling_config") or {})
         self._stall_recovered = set()
         self._events_seen = int(data.get("events_seen") or 0)
 
@@ -1094,13 +1110,22 @@ class Orchestrator:
                 f"Image {image!r} is not in the bundle's allowed_images list"
             )
 
-    def register_bundle_env(self, bundle_url: str, task_environment: dict, bundle_ref: str = "") -> None:
+    def register_bundle_env(
+        self,
+        bundle_url: str,
+        task_environment: dict,
+        bundle_ref: str = "",
+        scheduling: dict | None = None,
+    ) -> None:
         """Register a bundle's task_environment section for later task_env_ref synthesis.
 
         Called during bundle pre-load (before triggers arrive). The stored env
         serves as the default when a trigger does not supply its own task_env.
         """
-        self._bundle_env_overrides[self._bundle_env_key(bundle_url, bundle_ref)] = dict(task_environment)
+        key = self._bundle_env_key(bundle_url, bundle_ref)
+        self._bundle_env_overrides[key] = dict(task_environment)
+        if scheduling:
+            self._bundle_scheduling_config[key] = dict(scheduling)
 
     def pending_bundle_envs(self) -> set[str]:
         """Return bundle_urls whose task_environment still needs loading.
@@ -1118,6 +1143,30 @@ class Orchestrator:
     @staticmethod
     def _bundle_env_key(bundle_url: str, bundle_ref: str = "") -> str:
         return f"{bundle_url}{_BUNDLE_ENV_REF_SEP}{bundle_ref}" if bundle_ref else bundle_url
+
+    def _max_concurrent_jobs_for_bundle(self, bundle_url: str, bundle_ref: str = "") -> int | None:
+        for key in (self._bundle_env_key(bundle_url, bundle_ref), bundle_url):
+            cfg = self._bundle_scheduling_config.get(key)
+            if not isinstance(cfg, dict):
+                continue
+            value = cfg.get("max_concurrent_jobs")
+            if value is None:
+                continue
+            try:
+                limit = int(value)
+            except (TypeError, ValueError):
+                return None
+            return limit if limit > 0 else None
+        return None
+
+    def _active_jobs_for_bundle(self, bundle_url: str, bundle_ref: str = "") -> int:
+        return sum(
+            1
+            for job in self.state.jobs.values()
+            if job.status == "active"
+            and job.bundle_url == bundle_url
+            and (not bundle_ref or job.bundle_ref == bundle_ref)
+        )
 
     @staticmethod
     def split_bundle_env_key(key: str) -> tuple[str, str]:

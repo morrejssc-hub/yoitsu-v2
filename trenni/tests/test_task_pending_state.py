@@ -29,6 +29,39 @@ def _make_orchestrator() -> Orchestrator:
     return Orchestrator(settings, _FakeSupervisor())
 
 
+def test_launch_ready_jobs_respects_bundle_concurrency_limit() -> None:
+    orch = _make_orchestrator()
+    orch.register_bundle_env(
+        "bundle",
+        {},
+        scheduling={"max_concurrent_jobs": 2},
+    )
+    for idx in range(3):
+        task_id = f"t{idx}"
+        orch.state.tasks[task_id] = TaskState(
+            task_id=task_id,
+            goal="g",
+            bundle_url="bundle",
+            status="active",
+            default_exit_role="worker",
+        )
+        add_job_to_state(
+            orch.state,
+            job_id=f"j{idx}",
+            task_id=task_id,
+            role="worker",
+            bundle_url="bundle",
+            workspace_repo="bundle",
+            goal="g",
+        )
+
+    orch.launch_ready_jobs()
+
+    assert orch.state.jobs["j0"].status == "active"
+    assert orch.state.jobs["j1"].status == "active"
+    assert orch.state.jobs["j2"].status == "pending"
+
+
 def test_check_task_exit_role_returns_exit_job_id_and_pending() -> None:
     """_check_task_exit_role returns (exit_job_id, 'pending') when exit job failed."""
     state = TrenniState()

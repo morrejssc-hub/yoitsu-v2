@@ -1,0 +1,30 @@
+{
+  "schema_version": 0,
+  "status": "temporary_operator_projection",
+  "note": "First exploratory baseline projection. Pasloe events and future Trenni state should become authoritative.",
+  "bundle_url": "git@github.com:morrejssc-hub/factorio-bundle.git",
+  "bundle_sha": "7b2715285f094a01525c42893cb94ddd1dc64e60",
+  "case_id": "bootstrap-smoke",
+  "task_env_ref_hash": "sha256:2cafc8f5967f679ab86c417c924f00191eba20c5ea0919af15f99a2d05da4c6e",
+  "task_env_ref": {
+    "case_id": "bootstrap-smoke",
+    "save_ref": {
+      "uri": "s3://yoitsu/saves/audit/bootstrap-base-v1.zip",
+      "digest": "sha256:6ae6d24da1cf0973a7063a970c57c0d3afea5778078ae5c152f5f829bff711aa",
+      "size": 630243
+    },
+    "factorio_version": "1.1.110",
+    "scenario": "freeplay",
+    "map_seed": "12345",
+    "budget": {
+      "wall_seconds": 600
+    }
+  },
+  "audit_ref": "git@github.com:morrejssc-hub/factorio-bundle.git@7b2715285f094a01525c42893cb94ddd1dc64e60",
+  "audit_tree_sha": "6325ea153e0eb13587f7ef1233d4b63ae546492f",
+  "report_path": "docs/reports/audit-2026-04-24-smoke.md",
+  "acceptance_basis": "manual_acceptance_for_first_continuous_run; prior smoke report validated v0 plumbing at e6b1e07d49c0ed3890cafe49b27a64b660b970e4",
+  "accepted_at": "2026-04-24T15:26:16Z",
+  "accepted_by": "operator",
+  "promotion_mode": "manual_exploratory_baseline"
+}

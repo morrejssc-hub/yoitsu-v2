@@ -430,14 +430,27 @@ class ControlPlane:
                 bundle = yaml.safe_load(f) or {}
 
             task_env = bundle.get("task_environment")
+            scheduling = bundle.get("scheduling")
             if isinstance(task_env, dict) and task_env:
-                self._tm.register_bundle_env(bundle_url, task_env, bundle_ref=bundle_ref)
+                self._tm.register_bundle_env(
+                    bundle_url,
+                    task_env,
+                    bundle_ref=bundle_ref,
+                    scheduling=scheduling if isinstance(scheduling, dict) else None,
+                )
                 logger.info(
                     f"Registered task_environment from {bundle_url}@{bundle_ref or 'main'}: "
                     f"keys={list(task_env.keys())}"
                 )
             else:
                 logger.debug(f"No task_environment section in {bundle_url}/bundle.yaml")
+                if isinstance(scheduling, dict) and scheduling:
+                    self._tm.register_bundle_env(
+                        bundle_url,
+                        {},
+                        bundle_ref=bundle_ref,
+                        scheduling=scheduling,
+                    )
         except subprocess.TimeoutExpired:
             logger.warning(f"git clone timeout (5s) for {bundle_url}")
         except Exception as exc:

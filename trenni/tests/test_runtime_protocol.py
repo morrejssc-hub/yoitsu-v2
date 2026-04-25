@@ -41,7 +41,7 @@ def test_container_state_is_frozen() -> None:
 
 def test_fake_runtime_pod_lifecycle() -> None:
     rt = FakeRuntime()
-    rt.create_pod("pod-1", network="host")
+    rt.create_pod("pod-1")
     assert "pod-1" in rt.pods
 
     rt.create_volume("pod-1-bundle-vol")
