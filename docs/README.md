@@ -45,6 +45,7 @@
 
 - `reports/alignment-2026-04-23.md`: 文档/代码对齐记录。
 - `reports/phase1-smoke-test-fix-report.md`: Phase 1 smoke test 排障报告。
+- `reports/factorio-iron-line-smoke-2026-04-25.md`: Factorio 最小铁板生产线 normal-service smoke 报告。
 
 ## 草案提案
 
