@@ -77,7 +77,10 @@ Yoitsu 核心负责：
 - 从 `task_env_ref.save_ref` 准备初始 save，当前支持 `s3://` 和 `file://`。
 - 设置固定的 Pod 内端口：Factorio `34198`，RCON `27016`。
 - 等容器 running，再等待 RCON ready。
-- emit `factorio.container_started` 和 `factorio.ready` 事件。
+- 通过 RCON 执行 `/silent-command game.tick_paused = false`，读取两次
+  `game.tick` 确认世界在推进。
+- emit `factorio.container_started` 和 `factorio.ready` 事件；`factorio.ready`
+  的 details 应包含已验证推进后的 `game_tick`。
 
 finalize 时：
 
@@ -86,6 +89,12 @@ finalize 时：
 - 最后停止 Factorio sidecar。
 
 这里的关键点是“固定 Pod 内端口”。并发任务应依赖每个 job 独立 Pod/network，而不是 host network 上抢同一个端口。
+
+另一个运行面注意点是 Pasloe 历史事件：普通长期服务的旧 observation /
+analyzer 事件会影响后续 bundle observation threshold，可能在 smoke 任务后自动
+触发 optimizer/implementer。需要验证干净启动时，先用
+`./scripts/deploy-quadlet.sh --clear-pasloe` 清空普通 Pasloe，或使用
+`scripts/smoke-factorio.sh` 的隔离 Pasloe 模式。
 
 ## 6. 任务环境基线
 
@@ -189,4 +198,3 @@ trigger payload 里的 task env 可以覆盖 bundle 默认值。讨论 audit / r
 - Factorio save / task env / audit acceptance 必须被当成版本化输入，否则“更好”不可比较。
 - 普通改动走 implementer PR + auto-merge；audit / policy 路径必须保持人工治理。
 - 下一步重点不是继续扩大功能，而是补齐比较闭环：固定 baseline/candidate/audit ref，跑可复现 audit，记录 promote / reject。
-

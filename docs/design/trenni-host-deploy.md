@@ -62,10 +62,8 @@ $EDITOR ~/.config/yoitsu-v2/trenni.env
 # Pasloe 地址
 TRENNI_PASLOE_URL=http://127.0.0.1:8080
 
-# Pasloe source push keys。Trenni 启动时只读取这些 key，不注册 source。
-PASLOE_PUSH_KEY_TRENNI=psk_...
-PASLOE_PUSH_KEY_COORDINATOR=psk_...
-PASLOE_PUSH_KEY_RUNNER=psk_...
+# Pasloe bootstrap source push key。Trenni 启动时只读取这个 key，不注册 source。
+PASLOE_PUSH_KEY=psk_...
 
 # 用户级 Podman socket（无需 --remote 或 socket mount）
 TRENNI_PODMAN_SOCKET=/run/user/1000/podman/podman.sock
@@ -82,34 +80,23 @@ GIT_TOKEN=ghp_...
 > [!NOTE]
 > `TRENNI_PODMAN_SOCKET` 为空时，`PodmanCliRuntime` 直接调用本地 `podman` 命令（无 `--remote`）。若 Podman socket UID 与当前用户匹配（同一 user session），留空也可以正常工作。
 
-### 3.1 预注册 Pasloe 内部 sources
+### 3.1 Pasloe 内部 source bootstrap
 
-Trenni 运行时不持有 `PASLOE_SOURCE_REGISTRATION_KEY`。首次部署或需要轮转 key 时，由运维侧用 Pasloe registration key 预注册内部 sources，把返回的 push key 写入 `~/.config/yoitsu-v2/trenni.env`：
+Trenni 运行时不持有 `PASLOE_SOURCE_REGISTRATION_KEY`。普通本机部署使用一个
+固定内部 source：在 `~/.config/containers/systemd/yoitsu-v2/pasloe.env` 设置
+`PASLOE_BOOTSTRAP_PUSH_KEY`，Pasloe 启动时会幂等 seed `yoitsu-internal`
+source；在 `~/.config/yoitsu-v2/trenni.env` 设置相同值为 `PASLOE_PUSH_KEY`。
+这样清空 Pasloe 数据库后，只要重启服务，不需要再手动调用 `/sources`。
 
 ```bash
-PASLOE_URL=http://127.0.0.1:8080
-REGISTRATION_KEY="$(sed -n 's/^PASLOE_SOURCE_REGISTRATION_KEY=//p' \
-  ~/.config/containers/systemd/yoitsu-v2/pasloe.env | tail -n 1)"
-
-curl -fsS -X POST "$PASLOE_URL/sources" \
-  -H "Authorization: Bearer $REGISTRATION_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"source_id":"trenni","metadata":{"component":"trenni"},"allowed_event_types":[],"allowed_type_prefixes":["trenni.","supervisor.","orchestrator."]}'
-
-curl -fsS -X POST "$PASLOE_URL/sources" \
-  -H "Authorization: Bearer $REGISTRATION_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"source_id":"coordinator","metadata":{"component":"coordinator"},"allowed_event_types":[],"allowed_type_prefixes":["coordinator."]}'
-
-curl -fsS -X POST "$PASLOE_URL/sources" \
-  -H "Authorization: Bearer $REGISTRATION_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"source_id":"runner","metadata":{"component":"runner"},"allowed_event_types":[],"allowed_type_prefixes":["agent."]}'
+PASLOE_BOOTSTRAP_PUSH_KEY=psk_...
+PASLOE_PUSH_KEY=psk_...
 ```
 
-每个响应只会返回一次明文 `push_key`。写入 `PASLOE_PUSH_KEY_TRENNI`、`PASLOE_PUSH_KEY_COORDINATOR`、`PASLOE_PUSH_KEY_RUNNER` 后，确保 `trenni.env` 不包含 `PASLOE_SOURCE_REGISTRATION_KEY`。再次注册同一 source 会轮转 key，旧 key 会失效。
+更细粒度的 source 仍可通过 `/sources` 注册，但清库友好的默认路径只依赖这一个
+bootstrap key。确保 `trenni.env` 不包含 `PASLOE_SOURCE_REGISTRATION_KEY`。
 
-启动时 Trenni 的顺序是：读取 push keys → 写 `trenni.control_plane.started`；恢复 checkpoint（没有 checkpoint 就视为全新空状态）；写本次 checkpoint；再写 `trenni.control_plane.inited` 并进入 tick loop。
+启动时 Trenni 的顺序是：读取 push key → 写 `trenni.control_plane.started`；恢复 checkpoint（没有 checkpoint 就视为全新空状态）；写本次 checkpoint；再写 `trenni.control_plane.inited` 并进入 tick loop。
 
 ---
 

@@ -138,6 +138,52 @@ def test_wait_for_latest_save_rejects_stale_save(monkeypatch, tmp_path: Path) ->
         mod._wait_for_latest_save(after_mtime=after_mtime, timeout=1.0)
 
 
+def test_ensure_simulation_advances_unpauses_and_returns_later_tick(monkeypatch) -> None:
+    mod = _load_factorio_server()
+    commands: list[str] = []
+    outputs = iter(["10\n", "313\n"])
+
+    def rcon(command: str, timeout: float = 15.0) -> str:
+        commands.append(command)
+        if "rcon.print(game.tick)" in command:
+            return next(outputs)
+        return ""
+
+    monkeypatch.setattr(mod, "_rcon_call", rcon)
+    monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)
+
+    assert mod._ensure_simulation_advances() == 313
+    assert commands == [
+        "/silent-command game.tick_paused = false",
+        "/silent-command rcon.print(game.tick)",
+        "/silent-command rcon.print(game.tick)",
+    ]
+
+
+def test_ensure_simulation_advances_rejects_stalled_tick(monkeypatch) -> None:
+    mod = _load_factorio_server()
+    outputs = iter(["0\n", "0\n"])
+
+    def rcon(command: str, timeout: float = 15.0) -> str:
+        if "rcon.print(game.tick)" in command:
+            return next(outputs)
+        return ""
+
+    monkeypatch.setattr(mod, "_rcon_call", rcon)
+    monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(TimeoutError, match="did not advance"):
+        mod._ensure_simulation_advances()
+
+
+def test_read_game_tick_requires_integer(monkeypatch) -> None:
+    mod = _load_factorio_server()
+    monkeypatch.setattr(mod, "_rcon_call", lambda command, timeout=15.0: "not-a-tick\n")
+
+    with pytest.raises(ValueError, match="no integer"):
+        mod._read_game_tick()
+
+
 def test_finalize_stops_container_after_audit_failure(monkeypatch, tmp_path: Path) -> None:
     mod = _load_factorio_server()
     ctx = _ctx(tmp_path)

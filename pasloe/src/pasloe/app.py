@@ -7,12 +7,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from pasloe.database import close_engine, init_db
+from pasloe.database import close_engine, init_db, seed_db
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    await seed_db()
 
     from pasloe.pipeline import run_committer
     committer_task = asyncio.create_task(run_committer())

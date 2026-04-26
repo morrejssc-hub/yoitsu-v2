@@ -2,6 +2,10 @@
 # Factorio bundle smoke test.
 # Runs an isolated JSONL-backed Pasloe + Trenni pair so smoke events do not
 # leak into the long-running development stack.
+# This script is the preferred clean-start smoke path. It does not need
+# deploy-quadlet.sh --clear-pasloe because it creates an isolated Pasloe event
+# store by default; shared-service smoke scripts should clear Pasloe explicitly
+# when testing observation-trigger behavior.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -500,6 +504,7 @@ echo ">>> Pasloe mode: $SMOKE_PASLOE_MODE"
 if [ "$SMOKE_PASLOE_MODE" = "jsonl" ]; then
     echo ">>> Smoke event log: $SMOKE_EVENT_LOG"
 fi
+echo ">>> Clean-start note: this smoke uses isolated Pasloe state; normal-service tests should use CLEAR_PASLOE=1 or deploy-quadlet.sh --clear-pasloe when historical events would affect observation thresholds."
 
 start_services
 

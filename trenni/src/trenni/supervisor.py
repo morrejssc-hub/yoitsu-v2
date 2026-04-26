@@ -249,10 +249,15 @@ class Supervisor:
             env["TASK_ENV_REF"] = json.dumps(job.task_env_ref, sort_keys=True)
         if self._default_llm_base:
             env["OPENAI_BASE_URL"] = self._default_llm_base
-        if self._pasloe_push_keys.get("coordinator"):
-            env["PASLOE_PUSH_KEY_COORDINATOR"] = self._pasloe_push_keys["coordinator"]
-        if self._pasloe_push_keys.get("runner"):
-            env["PASLOE_PUSH_KEY_RUNNER"] = self._pasloe_push_keys["runner"]
+        coordinator_push_key = self._pasloe_push_keys.get("coordinator")
+        runner_push_key = self._pasloe_push_keys.get("runner")
+        if coordinator_push_key and coordinator_push_key == runner_push_key:
+            env["PASLOE_PUSH_KEY"] = coordinator_push_key
+            env["PASLOE_SOURCE_ID"] = "yoitsu-internal"
+        elif coordinator_push_key:
+            env["PASLOE_PUSH_KEY_COORDINATOR"] = coordinator_push_key
+        if runner_push_key and runner_push_key != coordinator_push_key:
+            env["PASLOE_PUSH_KEY_RUNNER"] = runner_push_key
 
         for key in (
             "OPENAI_API_KEY",

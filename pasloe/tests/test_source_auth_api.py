@@ -6,11 +6,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 from pasloe import api
-from pasloe.database import get_session
 
 
 class _Db:
@@ -18,25 +16,33 @@ class _Db:
         pass
 
 
-def _app(db: object) -> FastAPI:
-    app = FastAPI()
-    app.include_router(api.router)
-    app.dependency_overrides[get_session] = lambda: db
-    return app
+class _Request:
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.raw = json.dumps(payload).encode()
+
+    async def body(self) -> bytes:
+        return self.raw
+
+    async def json(self) -> dict:
+        return self.payload
 
 
-def test_register_source_requires_registration_key(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.anyio
+async def test_register_source_requires_registration_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api, "_settings", lambda: SimpleNamespace(
         source_registration_key="reg",
         source_key_secret="secret",
     ))
 
-    response = TestClient(_app(_Db())).post("/sources", json={"source_id": "github"})
+    with pytest.raises(HTTPException) as exc:
+        await api.post_source(api.RegisterSourceRequest(source_id="github"), _Db())
 
-    assert response.status_code == 401
+    assert exc.value.status_code == 401
 
 
-def test_register_source_returns_plaintext_key_but_stores_hash(
+@pytest.mark.anyio
+async def test_register_source_returns_plaintext_key_but_stores_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict = {}
@@ -50,25 +56,25 @@ def test_register_source_returns_plaintext_key_but_stores_hash(
 
     monkeypatch.setattr(api, "upsert_source", fake_upsert_source)
 
-    response = TestClient(_app(_Db())).post(
-        "/sources",
-        json={
-            "source_id": "github",
-            "metadata": {"kind": "github_webhook"},
-            "allowed_event_types": ["evolution.candidate.produced"],
-        },
-        headers={"Authorization": "Bearer reg"},
+    response = await api.post_source(
+        api.RegisterSourceRequest(
+            source_id="github",
+            metadata={"kind": "github_webhook"},
+            allowed_event_types=["evolution.candidate.produced"],
+        ),
+        _Db(),
+        authorization="Bearer reg",
     )
 
-    assert response.status_code == 201
-    push_key = response.json()["push_key"]
+    push_key = response["push_key"]
     assert push_key.startswith("psk_")
     assert captured["source_id"] == "github"
     assert captured["push_key_hash"] != push_key
     assert captured["push_key_hash"].startswith("hmac-sha256:")
 
 
-def test_register_source_requires_source_key_secret(
+@pytest.mark.anyio
+async def test_register_source_requires_source_key_secret(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(api, "_settings", lambda: SimpleNamespace(
@@ -76,16 +82,18 @@ def test_register_source_requires_source_key_secret(
         source_key_secret="",
     ))
 
-    response = TestClient(_app(_Db())).post(
-        "/sources",
-        json={"source_id": "github"},
-        headers={"Authorization": "Bearer reg"},
-    )
+    with pytest.raises(HTTPException) as exc:
+        await api.post_source(
+            api.RegisterSourceRequest(source_id="github"),
+            _Db(),
+            authorization="Bearer reg",
+        )
 
-    assert response.status_code == 503
+    assert exc.value.status_code == 503
 
 
-def test_post_event_derives_source_from_push_key_and_ignores_body_source_id(
+@pytest.mark.anyio
+async def test_post_event_derives_source_from_push_key_and_ignores_body_source_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = SimpleNamespace(
@@ -111,20 +119,18 @@ def test_post_event_derives_source_from_push_key_and_ignores_body_source_id(
     monkeypatch.setattr(api, "_authenticate_source", fake_authenticate_source)
     monkeypatch.setattr(api, "append_event", fake_append_event)
 
-    response = TestClient(_app(_Db())).post(
-        "/events",
-        json={
-            "type": "trigger.manual.received",
-            "data": {"goal": "x"},
-        },
-        headers={"Authorization": "Bearer psk_good"},
+    response = await api.post_event(
+        api.AppendRequest(type="trigger.manual.received", data={"goal": "x"}),
+        _Db(),
+        authorization="Bearer psk_good",
     )
 
-    assert response.status_code == 201
+    assert response.id == "evt-1"
     assert captured["source_id"] == "trusted-source"
 
 
-def test_post_event_rejects_disallowed_event_type(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.anyio
+async def test_post_event_rejects_disallowed_event_type(monkeypatch: pytest.MonkeyPatch) -> None:
     source = SimpleNamespace(
         id="trusted-source",
         enabled=True,
@@ -141,16 +147,18 @@ def test_post_event_rejects_disallowed_event_type(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(api, "_authenticate_source", fake_authenticate_source)
 
-    response = TestClient(_app(_Db())).post(
-        "/events",
-        json={"type": "trigger.manual.received", "data": {}},
-        headers={"Authorization": "Bearer psk_good"},
-    )
+    with pytest.raises(HTTPException) as exc:
+        await api.post_event(
+            api.AppendRequest(type="trigger.manual.received", data={}),
+            _Db(),
+            authorization="Bearer psk_good",
+        )
 
-    assert response.status_code == 403
+    assert exc.value.status_code == 403
 
 
-def test_github_webhook_writes_evolution_candidate_without_ingress(
+@pytest.mark.anyio
+async def test_github_webhook_writes_evolution_candidate_without_ingress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = SimpleNamespace(
@@ -196,22 +204,20 @@ def test_github_webhook_writes_evolution_candidate_without_ingress(
             "merge_commit_sha": "c" * 40,
         },
     }
-    raw = json.dumps(payload).encode()
-    signature = "sha256=" + hmac.new(b"hook-secret", raw, hashlib.sha256).hexdigest()
+    request = _Request(payload)
+    signature = "sha256=" + hmac.new(b"hook-secret", request.raw, hashlib.sha256).hexdigest()
 
-    response = TestClient(_app(_Db())).post(
-        "/webhooks/github/github-main",
-        content=raw,
-        headers={
-            "Authorization": "Bearer psk_good",
-            "Content-Type": "application/json",
-            "X-Hub-Signature-256": signature,
-            "X-GitHub-Event": "pull_request",
-            "X-GitHub-Delivery": "delivery-1",
-        },
+    response = await api.post_github_webhook(
+        "github-main",
+        request,
+        _Db(),
+        authorization="Bearer psk_good",
+        x_hub_signature_256=signature,
+        x_github_event="pull_request",
+        x_github_delivery="delivery-1",
     )
 
-    assert response.status_code == 200
+    assert response.id == "evt-candidate"
     assert captured["source_id"] == "github-main"
     assert captured["type"] == "evolution.candidate.produced"
     assert "parent_sha" not in captured["data"]
@@ -219,7 +225,8 @@ def test_github_webhook_writes_evolution_candidate_without_ingress(
     assert captured["data"]["delivery_id"] == "delivery-1"
 
 
-def test_github_webhook_rejects_bad_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.anyio
+async def test_github_webhook_rejects_bad_signature(monkeypatch: pytest.MonkeyPatch) -> None:
     source = SimpleNamespace(
         id="github-main",
         enabled=True,
@@ -233,14 +240,14 @@ def test_github_webhook_rejects_bad_signature(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(api, "_authenticate_source", fake_authenticate_source)
 
-    response = TestClient(_app(_Db())).post(
-        "/webhooks/github/github-main",
-        json={"action": "closed"},
-        headers={
-            "Authorization": "Bearer psk_good",
-            "X-Hub-Signature-256": "sha256=bad",
-            "X-GitHub-Event": "pull_request",
-        },
-    )
+    with pytest.raises(HTTPException) as exc:
+        await api.post_github_webhook(
+            "github-main",
+            _Request({"action": "closed"}),
+            _Db(),
+            authorization="Bearer psk_good",
+            x_hub_signature_256="sha256=bad",
+            x_github_event="pull_request",
+        )
 
-    assert response.status_code == 401
+    assert exc.value.status_code == 401

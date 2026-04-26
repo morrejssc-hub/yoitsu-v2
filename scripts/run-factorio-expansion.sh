@@ -3,6 +3,9 @@
 # Submits one task per minute, up to TASK_COUNT total, then tails events.
 #
 # Usage: bash scripts/run-factorio-expansion.sh
+# Set CLEAR_PASLOE=1 before shared-service expansion/smoke runs that need a
+# clean observation window. Old Pasloe events can otherwise trigger unrelated
+# optimizer/implementer chains while this run is still being interpreted.
 
 set -e
 cd "$(dirname "$0")/.."
@@ -16,6 +19,12 @@ TRENNI_URL="${TRENNI_URL:-http://127.0.0.1:9091}"
 PASLOE_URL="${PASLOE_URL:-http://127.0.0.1:8080}"
 INTERVAL_SECONDS="${INTERVAL_SECONDS:-60}"
 TASK_COUNT="${TASK_COUNT:-6}"
+CLEAR_PASLOE="${CLEAR_PASLOE:-0}"
+
+if [ "$CLEAR_PASLOE" = "1" ]; then
+    echo ">>> Clearing normal Pasloe history before expansion run..."
+    ./scripts/deploy-quadlet.sh --clear-pasloe
+fi
 
 GOALS=(
     "为 Factorio 服务端编写 scripts/query_power.lua：查询所有电力网络的发电量、消耗量、储能量（蓄电池百分比），按电网 ID 分组输出，支持 rcon 调用"

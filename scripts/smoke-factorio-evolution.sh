@@ -6,6 +6,10 @@
 # Thresholds (from bundle.yaml): accumulate=5 observations, cooldown_minutes=10
 # Each worker emits ~2 observations (tool_repetition + goal_outcome analyzers),
 # so WORKER_COUNT=3 (default) should reach the threshold.
+#
+# Set CLEAR_PASLOE=1 for a clean normal-service run. This matters here because
+# historical observation/analyzer events can satisfy the same threshold and
+# spawn optimizer/implementer jobs unrelated to this smoke window.
 
 set -e
 cd "$(dirname "$0")/.."
@@ -17,6 +21,7 @@ if [ -f .env ]; then
 fi
 
 SKIP_BUILD="${SKIP_BUILD:-}"
+CLEAR_PASLOE="${CLEAR_PASLOE:-0}"
 CLEANUP="${CLEANUP:-1}"
 WORKER_COUNT="${WORKER_COUNT:-3}"
 EVOLUTION_WAIT_SECONDS="${EVOLUTION_WAIT_SECONDS:-900}"   # 15 min
@@ -27,6 +32,11 @@ SMOKE_PASLOE_SOURCE_KEY_SECRET="${SMOKE_PASLOE_SOURCE_KEY_SECRET:-smoke-source-k
 if [ -z "$SKIP_BUILD" ]; then
     echo ">>> Building images..."
     ./scripts/build-images.sh dev
+fi
+
+if [ "$CLEAR_PASLOE" = "1" ]; then
+    echo ">>> Clearing normal Pasloe history before evolution smoke..."
+    ./scripts/deploy-quadlet.sh --clear-pasloe
 fi
 
 BUNDLE_URL="${BUNDLE_URL:-https://github.com/morrejssc-hub/factorio-bundle.git}"

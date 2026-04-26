@@ -1,11 +1,23 @@
 #!/bin/bash
 # Simple Factorio bundle smoke test - directly run via runner CLI
 # Bypasses Trenni/Pasloe stack, suitable for local testing
+#
+# Set CLEAR_PASLOE=1 when using the normal Pasloe service and you need a clean
+# event history. Historical observation/analyzer events can trigger follow-up
+# optimizer/implementer jobs after this smoke completes.
 
 set -e
 cd "$(dirname "$0")/.."
 
 echo "=== Yoitsu-v2 Factorio Direct Smoke Test ==="
+
+CLEAR_PASLOE="${CLEAR_PASLOE:-0}"
+PASLOE_URL="${PASLOE_URL:-http://127.0.0.1:8080}"
+
+if [ "$CLEAR_PASLOE" = "1" ]; then
+    echo ">>> Clearing normal Pasloe history before direct smoke..."
+    ./scripts/deploy-quadlet.sh --clear-pasloe
+fi
 
 # Create a writable copy of factorio-bundle
 WORKDIR=$(mktemp -d)
@@ -46,7 +58,7 @@ uv run python -m runner \
     --bundle "$BUNDLE_PATH" \
     --role worker \
     --goal "$GOAL" \
-    --pasloe-url "http://127.0.0.1:8080" \
+    --pasloe-url "$PASLOE_URL" \
     --job-id "factorio-smoke-direct-$(date +%s)"
 
 echo "=== Direct smoke test complete ==="

@@ -39,6 +39,16 @@ async def close_engine() -> None:
     await _engine.dispose()
 
 
+async def seed_db() -> None:
+    """Seed configured bootstrap records after schema creation."""
+    from pasloe.bootstrap import seed_bootstrap_source
+
+    async with _session_factory() as session:
+        changed = await seed_bootstrap_source(session)
+        if changed:
+            await session.commit()
+
+
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
     async with _session_factory() as session:
         yield session

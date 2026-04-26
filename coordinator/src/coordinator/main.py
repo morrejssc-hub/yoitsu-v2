@@ -673,7 +673,14 @@ def _build_agent_env(cfg: CoordinatorConfig, bundle_sha: str) -> dict[str, str]:
     if cfg.llm_base:
         env["OPENAI_BASE_URL"] = cfg.llm_base
 
-    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GIT_TOKEN", "PASLOE_PUSH_KEY_RUNNER"):
+    for key in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GIT_TOKEN",
+        "PASLOE_PUSH_KEY",
+        "PASLOE_SOURCE_ID",
+        "PASLOE_PUSH_KEY_RUNNER",
+    ):
         val = os.environ.get(key)
         if val:
             env[key] = val

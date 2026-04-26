@@ -268,9 +268,10 @@ class ControlPlane:
         """Read internal source push keys from environment and pass them down."""
         keys: dict[str, str] = {}
         missing: list[str] = []
+        shared_key = os.environ.get("PASLOE_PUSH_KEY", "")
         for source_id in _REQUIRED_PASLOE_SOURCE_IDS:
             env_name = self._push_key_env_name(source_id)
-            key = os.environ.get(env_name, "")
+            key = shared_key or os.environ.get(env_name, "")
             if not key:
                 missing.append(env_name)
                 continue
@@ -279,6 +280,7 @@ class ControlPlane:
             raise RuntimeError(
                 "Missing required Pasloe push key environment variables: "
                 + ", ".join(missing)
+                + " or PASLOE_PUSH_KEY"
             )
         if hasattr(self._tm, "configure_pasloe_push_keys"):
             self._tm.configure_pasloe_push_keys(keys)

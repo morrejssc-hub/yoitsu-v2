@@ -28,7 +28,12 @@ class PasloeClient:
         push_key: str | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
-        self._source_id = source_id
+        shared_push_key = os.environ.get("PASLOE_PUSH_KEY", "")
+        self._source_id = (
+            os.environ.get("PASLOE_SOURCE_ID", "yoitsu-internal")
+            if push_key is None and shared_push_key
+            else source_id
+        )
         self._push_key = push_key if push_key is not None else self._env_push_key(source_id)
         self._client: httpx.Client | None = None
         if base_url:
@@ -45,8 +50,8 @@ class PasloeClient:
     def _env_push_key(source_id: str) -> str:
         normalized = re.sub(r"[^A-Za-z0-9]", "_", source_id).upper()
         return (
-            os.environ.get(f"PASLOE_PUSH_KEY_{normalized}")
-            or os.environ.get("PASLOE_PUSH_KEY")
+            os.environ.get("PASLOE_PUSH_KEY")
+            or os.environ.get(f"PASLOE_PUSH_KEY_{normalized}")
             or ""
         )
 

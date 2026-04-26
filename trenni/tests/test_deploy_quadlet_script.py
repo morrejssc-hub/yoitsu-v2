@@ -65,6 +65,7 @@ def test_ensure_trenni_env_syncs_repo_env(tmp_path: Path) -> None:
 
     trenni_env = (app_config / "trenni.env").read_text()
     assert "TRENNI_API_PORT=9100" in trenni_env
+    assert "PASLOE_SOURCE_ID=yoitsu-internal" in trenni_env
     assert "TRENNI_RUNNER_LLM_MODEL=qwen-test" in trenni_env
     assert "TRENNI_RUNNER_LLM_BASE=https://llm.example/v1" in trenni_env
     assert "OPENAI_API_KEY=test-openai-key" in trenni_env
@@ -121,7 +122,27 @@ def test_start_stack_starts_core_units(tmp_path: Path) -> None:
     assert "yoitsu-v2-postgres.service" in call_log
     assert "yoitsu-v2-pasloe.service" in call_log
     assert "yoitsu-v2-ingress.service" in call_log
-    assert "yoitsu-v2-trenni.service" in call_log
+
+
+def test_start_trenni_service_starts_after_core_units(tmp_path: Path) -> None:
+    calls = tmp_path / "systemctl.calls"
+
+    _source_and_run(
+        "\n".join(
+            [
+                f"calls={shlex.quote(str(calls))}",
+                "systemctl() { printf '%s\\n' \"$*\" >> \"$calls\"; }",
+                "start_stack",
+                "start_trenni_service",
+            ]
+        ),
+        tmp_home=tmp_path,
+    )
+
+    call_log = calls.read_text()
+    assert call_log.index("yoitsu-v2-ingress.service") < call_log.index(
+        "yoitsu-v2-trenni.service"
+    )
 
 
 def test_postgres_quadlet_uses_missing_pull_policy() -> None:

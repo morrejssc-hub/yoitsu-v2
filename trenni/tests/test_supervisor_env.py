@@ -139,6 +139,21 @@ def test_coordinator_env_includes_pasloe_source_keys() -> None:
     assert env["PASLOE_PUSH_KEY_RUNNER"] == "psk_runner"
 
 
+def test_coordinator_env_collapses_shared_pasloe_push_key() -> None:
+    manager = _make_manager()
+    manager.configure_pasloe_push_keys({
+        "coordinator": "psk_internal",
+        "runner": "psk_internal",
+    })
+
+    env = manager._coordinator_env(_make_job())
+
+    assert env["PASLOE_PUSH_KEY"] == "psk_internal"
+    assert env["PASLOE_SOURCE_ID"] == "yoitsu-internal"
+    assert "PASLOE_PUSH_KEY_COORDINATOR" not in env
+    assert "PASLOE_PUSH_KEY_RUNNER" not in env
+
+
 def test_coordinator_env_includes_pod_volume_env_vars() -> None:
     """_coordinator_env must inject POD_BUNDLE_VOL, POD_TARGET_VOL, POD_COMMS_VOL."""
     manager = _make_manager()

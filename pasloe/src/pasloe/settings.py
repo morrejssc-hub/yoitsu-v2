@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     pg_db: str = "pasloe_v2"
     source_registration_key: str = ""
     source_key_secret: str = ""
+    bootstrap_push_key: str = ""
+    bootstrap_source_id: str = "yoitsu-internal"
 
     model_config = SettingsConfigDict(env_prefix="PASLOE_")
 

@@ -144,12 +144,47 @@ def test_startup_requires_internal_pasloe_push_keys(monkeypatch):
     monkeypatch.delenv("PASLOE_PUSH_KEY_TRENNI", raising=False)
     monkeypatch.delenv("PASLOE_PUSH_KEY_COORDINATOR", raising=False)
     monkeypatch.delenv("PASLOE_PUSH_KEY_RUNNER", raising=False)
+    monkeypatch.delenv("PASLOE_PUSH_KEY", raising=False)
 
-    with pytest.raises(RuntimeError, match="PASLOE_PUSH_KEY_TRENNI"):
+    with pytest.raises(RuntimeError, match="PASLOE_PUSH_KEY"):
         cp._startup()
 
     assert pasloe.emitted == []
     assert orch.pasloe_push_keys == {}
+
+
+def test_startup_accepts_shared_internal_pasloe_push_key(monkeypatch):
+    cp, pasloe, orch = _make_cp()
+    monkeypatch.delenv("PASLOE_PUSH_KEY_TRENNI", raising=False)
+    monkeypatch.delenv("PASLOE_PUSH_KEY_COORDINATOR", raising=False)
+    monkeypatch.delenv("PASLOE_PUSH_KEY_RUNNER", raising=False)
+    monkeypatch.setenv("PASLOE_PUSH_KEY", "psk_internal")
+
+    cp._startup()
+
+    assert orch.pasloe_push_keys == {
+        "trenni": "psk_internal",
+        "coordinator": "psk_internal",
+        "runner": "psk_internal",
+    }
+    assert any(t == "trenni.control_plane.inited" for t, _ in pasloe.emitted)
+
+
+def test_startup_shared_pasloe_push_key_overrides_legacy_keys(monkeypatch):
+    cp, pasloe, orch = _make_cp()
+    monkeypatch.setenv("PASLOE_PUSH_KEY_TRENNI", "psk_old_trenni")
+    monkeypatch.setenv("PASLOE_PUSH_KEY_COORDINATOR", "psk_old_coord")
+    monkeypatch.setenv("PASLOE_PUSH_KEY_RUNNER", "psk_old_runner")
+    monkeypatch.setenv("PASLOE_PUSH_KEY", "psk_internal")
+
+    cp._startup()
+
+    assert orch.pasloe_push_keys == {
+        "trenni": "psk_internal",
+        "coordinator": "psk_internal",
+        "runner": "psk_internal",
+    }
+    assert any(t == "trenni.control_plane.inited" for t, _ in pasloe.emitted)
 
 
 def test_startup_without_checkpoint_starts_fresh_and_checkpoints_before_inited(monkeypatch):

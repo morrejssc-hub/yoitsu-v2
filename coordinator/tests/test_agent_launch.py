@@ -1,5 +1,6 @@
 from coordinator.main import (
     CoordinatorConfig,
+    _build_agent_env,
     _build_agent_launch,
 )
 
@@ -61,6 +62,34 @@ def test_build_agent_launch_omits_pasloe_flag_when_url_empty() -> None:
 
     _, command = _build_agent_launch(cfg)
     assert "--pasloe-url" not in command
+
+
+def test_build_agent_env_passes_shared_pasloe_source_key(monkeypatch) -> None:
+    monkeypatch.setenv("PASLOE_PUSH_KEY", "psk_internal")
+    monkeypatch.setenv("PASLOE_SOURCE_ID", "yoitsu-internal")
+    monkeypatch.setenv("PASLOE_PUSH_KEY_RUNNER", "psk_legacy_runner")
+
+    cfg = CoordinatorConfig(
+        bundle_repo="git@example.com/bundle.git",
+        workspace_repo="git@example.com/target.git",
+        job_id="job-123",
+        task_id="task-456",
+        role="worker",
+        goal="ship fix",
+        pasloe_url="http://pasloe:8080",
+        pod_id="yoitsu-abcd",
+        pod_token="token-xyz",
+        trenni_api_url="http://trenni:9090",
+        bundle_vol_name="yoitsu-abcd-bundle-vol",
+        target_vol_name="yoitsu-abcd-target-vol",
+        comms_vol_name="yoitsu-abcd-comms-vol",
+    )
+
+    env = _build_agent_env(cfg, "bundle-sha")
+
+    assert env["PASLOE_PUSH_KEY"] == "psk_internal"
+    assert env["PASLOE_SOURCE_ID"] == "yoitsu-internal"
+    assert env["PASLOE_PUSH_KEY_RUNNER"] == "psk_legacy_runner"
 
 
 def test_coordinator_config_reads_pod_env_vars(monkeypatch) -> None:

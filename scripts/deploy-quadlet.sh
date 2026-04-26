@@ -121,19 +121,18 @@ install_host_units() {
 
 ensure_trenni_venv() {
   local venv_dir="${HOME}/.local/share/yoitsu-v2/venv"
-  if [[ -d "$venv_dir" ]]; then
-    log "Trenni venv already exists at ${venv_dir}"
-    return 0
-  fi
-
-  log "Creating Trenni venv and installing packages using 'uv'..."
   if ! command -v uv &>/dev/null; then
     log "Error: 'uv' not found in PATH. Please install it first."
     exit 1
   fi
 
-  mkdir -p "$(dirname "$venv_dir")"
-  uv venv "$venv_dir"
+  if [[ ! -d "$venv_dir" ]]; then
+    log "Creating Trenni venv using 'uv'..."
+    mkdir -p "$(dirname "$venv_dir")"
+    uv venv "$venv_dir"
+  fi
+
+  log "Syncing Trenni venv packages from current checkout"
   uv pip install --python "$venv_dir/bin/python" \
     "$repo_root/contracts" \
     "$repo_root/trenni"
@@ -181,6 +180,7 @@ ensure_pasloe_env() {
 
   ensure_env_line "$dst" "PASLOE_SOURCE_REGISTRATION_KEY" "change-me-registration-key"
   ensure_env_line "$dst" "PASLOE_SOURCE_KEY_SECRET" "change-me-source-key-secret"
+  ensure_env_line "$dst" "PASLOE_BOOTSTRAP_PUSH_KEY" "change-me-internal-push-key"
 }
 
 ensure_ingress_env() {
@@ -270,6 +270,7 @@ ensure_trenni_env() {
   fi
 
   ensure_env_line "$dst" "TRENNI_PASLOE_URL" "http://127.0.0.1:8080"
+  ensure_env_line "$dst" "PASLOE_SOURCE_ID" "yoitsu-internal"
   upsert_env_line "$dst" "TRENNI_PODMAN_SOCKET" "/run/user/$(id -u)/podman/podman.sock"
   ensure_env_line "$dst" "TRENNI_COORDINATOR_IMAGE" "localhost/yoitsu-v2-coordinator:dev"
   ensure_env_line "$dst" "TRENNI_AGENT_IMAGE" "localhost/yoitsu-v2-runner:dev"
@@ -315,14 +316,16 @@ ensure_trenni_env() {
     fi
   done
 
-  for key in PASLOE_PUSH_KEY_TRENNI PASLOE_PUSH_KEY_COORDINATOR PASLOE_PUSH_KEY_RUNNER; do
-    value="$(read_first_env_value "$key" "$dst" "$local_env" "$legacy_env" || true)"
-    if [[ -n "$value" ]]; then
-      upsert_env_line "$dst" "$key" "$value"
-    else
-      ensure_env_line "$dst" "$key" "change-me-${key,,}"
-    fi
-  done
+  value="$(read_first_env_value \
+    "PASLOE_PUSH_KEY" "$dst" "$local_env" "$legacy_env" "${config_dir}/pasloe.env" || true)"
+  if [[ -z "$value" ]]; then
+    value="$(read_first_env_value "PASLOE_BOOTSTRAP_PUSH_KEY" "${config_dir}/pasloe.env" || true)"
+  fi
+  if [[ -n "$value" ]]; then
+    upsert_env_line "$dst" "PASLOE_PUSH_KEY" "$value"
+  else
+    ensure_env_line "$dst" "PASLOE_PUSH_KEY" "change-me-internal-push-key"
+  fi
 }
 
 sync_repo_env() {
@@ -409,12 +412,17 @@ build_images_if_requested() {
 }
 
 start_stack() {
-  log "Starting yoitsu-v2 pod units, Pasloe stack, ingress, and native Trenni service"
+  log "Starting yoitsu-v2 pod units, Pasloe stack, and ingress"
   systemctl --user start \
     yoitsu-v2-pod.service \
     yoitsu-v2-postgres.service \
     yoitsu-v2-pasloe.service \
-    yoitsu-v2-ingress.service \
+    yoitsu-v2-ingress.service
+}
+
+start_trenni_service() {
+  log "Starting native Trenni service"
+  systemctl --user start \
     yoitsu-v2-trenni.service
 }
 
@@ -495,6 +503,7 @@ main() {
   start_stack
   wait_for_http "Pasloe" "http://127.0.0.1:8080/health" 120
   wait_for_http "Ingress" "http://127.0.0.1:8090/health" 120
+  start_trenni_service
   wait_for_http "Trenni" "http://127.0.0.1:${trenni_port}/health" 120
   show_status
 }
