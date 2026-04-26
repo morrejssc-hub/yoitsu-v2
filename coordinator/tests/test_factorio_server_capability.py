@@ -120,6 +120,7 @@ def test_write_server_settings_disables_public_auth(monkeypatch, tmp_path: Path)
     assert settings["username"] == ""
     assert settings["password"] == ""
     assert settings["token"] == ""
+    assert settings["auto_pause"] is False
 
 
 def test_wait_for_latest_save_rejects_stale_save(monkeypatch, tmp_path: Path) -> None:
